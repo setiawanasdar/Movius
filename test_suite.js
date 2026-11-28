@@ -181,19 +181,30 @@ async function runApiTests() {
   assert.ok(resFastXP2P.body.includes('action=m3u8'), 'Fast X P2P resolves hyphenated hash to PlayCDN HLS');
   assert.ok(resFastXP2P.body.includes('Fast X'), 'Fast X title loaded from PlayCDN');
 
-  // 4c. Server 2 (backup/cast) resolves to embeddable NontonGo HD (not domain-blocked mfw09.org)
+  // 4c. Server 2 (backup/cast) resolves to VidSrc HD with Indonesian subtitle (ds_lang=id + sub_url)
   const resBackup = createMockRes();
   await embedHandler({ method: 'GET', query: { episode: 'fast-x-2023', server: 'backup' } }, resBackup);
   assert.strictEqual(resBackup.statusCode, 200);
-  assert.ok(resBackup.body.includes('nontongo.win/embed/movie/tt5433140'), 'Server 2 resolves Fast X to NontonGo HD');
-  assert.ok(!resBackup.body.includes('mfw09.org'), 'Server 2 never serves domain-blocked mfw09.org');
+  assert.ok(resBackup.body.includes('vidsrc.me/embed/movie?imdb=tt5433140'), 'Server 2 resolves Fast X to VidSrc HD');
+  assert.ok(resBackup.body.includes('ds_lang=id'), 'Server 2 sets default Indonesian subtitle language');
+  assert.ok(resBackup.body.includes('sub_url='), 'Server 2 injects clean Indonesian WebVTT track');
+  assert.ok(!resBackup.body.includes('nontongo.win') && !resBackup.body.includes('mfw09.org'), 'Server 2 never serves no-sub NontonGo or blocked mfw09');
 
-  // 4d. Server 3 (mirror/hydrax) auto-recovers from DMCA on AbyssPlayer to 2Embed HD for Fast X
+  // 4d. Server 3 (mirror/hydrax) auto-recovers from DMCA on AbyssPlayer to VidLink HD with Indonesian subtitle
   const resMirrorFastX = createMockRes();
   await embedHandler({ method: 'GET', query: { episode: 'fast-x-2023', server: 'mirror' } }, resMirrorFastX);
   assert.strictEqual(resMirrorFastX.statusCode, 200);
-  assert.ok(resMirrorFastX.body.includes('2embed.cc/embed/tt5433140'), 'Server 3 falls back to 2Embed when Abyss is DMCA');
+  assert.ok(resMirrorFastX.body.includes('vidlink.pro/movie/385687'), 'Server 3 falls back to VidLink HD when Abyss is DMCA');
+  assert.ok(resMirrorFastX.body.includes('sub_file='), 'Server 3 injects clean Indonesian WebVTT track');
   assert.ok(!resMirrorFastX.body.includes('abyssplayer.com/ROwEutPaXk'), 'Server 3 does not render DMCA Abyss link');
+
+  // 4d-sub. Indonesian WebVTT subtitle proxy returns clean VTT without gambling spam
+  const resSub = createMockRes();
+  await embedHandler({ method: 'GET', query: { action: 'sub', imdb: 'tt5433140', type: 'movie' } }, resSub);
+  assert.strictEqual(resSub.statusCode, 200);
+  assert.ok(resSub.headers['Content-Type'].includes('text/vtt'), 'Subtitle proxy returns WebVTT content-type');
+  assert.ok(resSub.body.startsWith('WEBVTT') && resSub.body.includes('10 TAHUN LALU'), 'Valid Indonesian WebVTT cues returned');
+  assert.ok(!/min\s*depo|bonus\s*new\s*member/i.test(resSub.body), 'Gambling spam cues stripped from Indonesian subtitle');
 
   // 4e. Server 3 (mirror/hydrax) keeps live AbyssPlayer when not DMCA (Doctor X)
   const resMirrorDoc = createMockRes();

@@ -5,6 +5,8 @@ import { HARVESTED_HASHES } from './harvestedHashes.js';
 // In-memory runtime caches
 const episodeCache = new Map();
 const imdbCache = new Map();
+const subCache = new Map();
+const tmdbCache = new Map();
 let precomputedImdb = null;
 
 function getPrecomputedImdbMap() {
@@ -124,6 +126,25 @@ export default async function handler(req, res) {
     }
   }
 
+  // 2b. ACTION: Indonesian WebVTT Subtitle Proxy (CORS-safe, ad-stripped)
+  if (action === 'sub') {
+    const imdbId = String(req.query.imdb || '').trim();
+    if (!/^tt\d+$/.test(imdbId)) {
+      return res.status(400).send('Invalid imdb parameter');
+    }
+    const isSeries = String(req.query.type || 'movie').toLowerCase() === 'series';
+    const season = Math.max(1, parseInt(String(req.query.season || '1'), 10) || 1);
+    const epNum = Math.max(1, parseInt(String(req.query.ep || req.query.episode || '1'), 10) || 1);
+
+    const vtt = await fetchCleanIndonesianVtt({ imdbId, isSeries, season, episode: epNum });
+    if (!vtt) {
+      return res.status(404).send('Indonesian subtitle not found');
+    }
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800');
+    return res.status(200).send(vtt);
+  }
+
   // 3. ACTION: Resolve Stream and Render Player
   let targetUrl = queryUrl ? decodeURIComponent(queryUrl) : '';
   const cleanEpParam = episode ? decodeURIComponent(episode).trim() : '';
@@ -178,32 +199,35 @@ export default async function handler(req, res) {
   const sendImdbProvider = async (provider, badge) => {
     const imdbInfo = await resolveImdbForSlug(slugTarget);
     if (!imdbInfo) return false;
-    const embedUrl = buildImdbEmbedUrl(provider, imdbInfo);
+    const embedUrl = await buildSubIndoEmbedUrl(req, provider, imdbInfo);
+    if (!embedUrl) return false;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.status(200).send(renderIframePlayer(embedUrl, badge));
     return true;
   };
 
-  // Route per server with automatic recovery when an upstream host is DMCA'd or missing
+  // Route per server with guaranteed Indonesian subtitles & automatic DMCA recovery
   if (serverMode === 'backup' || serverMode === 'cast') {
-    // Server 2: NontonGo HD (replaces domain-blocked mfw09.org) -> fallback Abyss -> PlayCDN
-    if (await sendImdbProvider('nontongo', 'Server 2: NontonGo HD (Sub Indo)')) return;
+    // Server 2: VidSrc HD with Sub Indo (ds_lang=id + clean Indonesian WebVTT) -> fallback Abyss -> PlayCDN
+    if (await sendImdbProvider('vidsrc', 'Server 2: VidSrc HD (Sub Indo)')) return;
     if (await sendAliveAbyss('Server 2: Abyss Mirror (Sub Indo)')) return;
     if (await sendPlaycdn()) return;
   } else if (serverMode === 'mirror' || serverMode === 'hydrax' || serverMode === 'multiembed') {
-    // Server 3: AbyssPlayer (only when verified alive / non-DMCA) -> fallback 2Embed HD -> PlayCDN
+    // Server 3: AbyssPlayer (only when alive / non-DMCA) -> fallback VidLink/VidFast Sub Indo -> VidSrc -> PlayCDN
     if (await sendAliveAbyss('Server 3: Hydrax (Abyss Mirror • Sub Indo)')) return;
-    if (await sendImdbProvider('2embed', 'Server 3: 2Embed HD (Mirror Alternatif)')) return;
+    if (await sendImdbProvider('vidlink', 'Server 3: VidLink HD (Sub Indo)')) return;
+    if (await sendImdbProvider('vidsrc', 'Server 3: VidSrc Mirror (Sub Indo)')) return;
     if (await sendPlaycdn()) return;
   } else if (serverMode === 'direct' || serverMode === 'vidsrc') {
-    if (await sendImdbProvider('2embed', 'Server 3: 2Embed HD (Mirror Alternatif)')) return;
+    if (await sendImdbProvider('vidlink', 'Server 3: VidLink HD (Sub Indo)')) return;
+    if (await sendImdbProvider('vidsrc', 'Server 3: VidSrc HD (Sub Indo)')) return;
     if (await sendPlaycdn()) return;
   } else {
-    // Server 1: PlayCDN HLS VIP -> fallback alive Abyss -> NontonGo HD -> 2Embed HD
+    // Server 1: PlayCDN HLS VIP (Sub Indo) -> fallback alive Abyss -> VidSrc Sub Indo -> VidLink Sub Indo
     if (await sendPlaycdn()) return;
     if (await sendAliveAbyss('Server 1: Abyss Mirror (Sub Indo)')) return;
-    if (await sendImdbProvider('nontongo', 'Server 1: NontonGo HD (Sub Indo)')) return;
-    if (await sendImdbProvider('2embed', 'Server 1: 2Embed HD')) return;
+    if (await sendImdbProvider('vidsrc', 'Server 1: VidSrc HD (Sub Indo)')) return;
+    if (await sendImdbProvider('vidlink', 'Server 1: VidLink HD (Sub Indo)')) return;
   }
 
   // Fallback player if resolution or stream was unavailable
@@ -364,15 +388,123 @@ async function resolveImdbForSlug(slug) {
   }
 }
 
-function buildImdbEmbedUrl(provider, { imdbId, isSeries, season, episode }) {
-  if (provider === 'nontongo') {
-    return isSeries
-      ? `https://www.nontongo.win/embed/tv/${imdbId}/${season}/${episode}`
-      : `https://www.nontongo.win/embed/movie/${imdbId}`;
+function getPublicOrigin(req) {
+  const proto = String(req?.headers?.['x-forwarded-proto'] || 'https').split(',')[0].trim();
+  const host = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').split(',')[0].trim();
+  if (!host || host.startsWith('localhost') || host.startsWith('127.0.0.1')) {
+    return 'https://movius-nine.vercel.app';
   }
-  return isSeries
-    ? `https://www.2embed.cc/embedtv/${imdbId}&s=${season}&e=${episode}`
-    : `https://www.2embed.cc/embed/${imdbId}`;
+  return `${proto}://${host}`;
+}
+
+async function resolveTmdbId(imdbId, isSeries) {
+  const key = `${isSeries ? 'tv' : 'movie'}_${imdbId}`;
+  if (tmdbCache.has(key)) return tmdbCache.get(key);
+  try {
+    const type = isSeries ? 'series' : 'movie';
+    const r = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${imdbId}.json`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const tmdbId = j?.meta?.moviedb_id ? String(j.meta.moviedb_id) : null;
+    tmdbCache.set(key, tmdbId);
+    return tmdbId;
+  } catch {
+    return null;
+  }
+}
+
+async function findIndonesianSubSource({ imdbId, isSeries, season, episode }) {
+  const key = isSeries ? `${imdbId}:${season}:${episode}` : imdbId;
+  if (subCache.has(key)) return subCache.get(key);
+
+  const type = isSeries ? 'series' : 'movie';
+  try {
+    const r = await fetch(`https://opensubtitles-v3.strem.io/subtitles/${type}/${key}.json`, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (r.ok) {
+      const data = await r.json();
+      const ind = (data?.subtitles || []).find(
+        (s) => s?.url && ['ind', 'id', 'indonesian'].includes(String(s.lang || '').toLowerCase())
+      );
+      if (ind?.url) {
+        subCache.set(key, ind.url);
+        return ind.url;
+      }
+    }
+  } catch {
+    // Fall through
+  }
+
+  subCache.set(key, null);
+  return null;
+}
+
+function srtToCleanVtt(rawText) {
+  if (!rawText || typeof rawText !== 'string') return '';
+  const normalized = rawText.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  if (!normalized) return '';
+  if (normalized.startsWith('WEBVTT')) return normalized;
+
+  const adPattern =
+    /(min\s*depo|bonus\s*new\s*member|slot\s*gacor|judi\s*online|togel|daftar\s*sekarang|support\s*kami\s*agar|link\s*berikut|opensubtitles\.org|ads\s*by)/i;
+  const blocks = normalized
+    .split(/\n{2,}/)
+    .filter((b) => b.trim() && !adPattern.test(b))
+    .map((b) => b.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2'));
+
+  return blocks.length > 0 ? `WEBVTT\n\n${blocks.join('\n\n')}\n` : '';
+}
+
+async function fetchCleanIndonesianVtt(imdbInfo) {
+  const sourceUrl = await findIndonesianSubSource(imdbInfo);
+  if (!sourceUrl) return null;
+  try {
+    const r = await fetch(sourceUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!r.ok) return null;
+    const raw = await r.text();
+    return srtToCleanVtt(raw) || null;
+  } catch {
+    return null;
+  }
+}
+
+async function buildSubIndoEmbedUrl(req, provider, imdbInfo) {
+  const { imdbId, isSeries, season, episode } = imdbInfo;
+  const subSource = await findIndonesianSubSource(imdbInfo);
+  const origin = getPublicOrigin(req);
+  const subProxyUrl = subSource
+    ? `${origin}/api/embed?action=sub&imdb=${encodeURIComponent(imdbId)}&type=${isSeries ? 'series' : 'movie'}${isSeries ? `&season=${season}&ep=${episode}` : ''}`
+    : null;
+
+  if (provider === 'vidlink') {
+    const tmdbId = await resolveTmdbId(imdbId, isSeries);
+    if (!tmdbId) return null;
+    const base = isSeries
+      ? `https://vidlink.pro/tv/${tmdbId}/${season}/${episode}`
+      : `https://vidlink.pro/movie/${tmdbId}`;
+    if (subProxyUrl) {
+      return `${base}?sub_file=${encodeURIComponent(subProxyUrl)}&sub_label=Bahasa%20Indonesia`;
+    }
+    return isSeries
+      ? `https://vidfast.vc/tv/${tmdbId}/${season}/${episode}?sub=id`
+      : `https://vidfast.vc/movie/${tmdbId}?sub=id`;
+  }
+
+  // Default: VidSrc HD with Indonesian subtitle default (ds_lang=id) + clean WebVTT injection
+  const base = isSeries
+    ? `https://vidsrc.me/embed/tv?imdb=${imdbId}&season=${season}&episode=${episode}`
+    : `https://vidsrc.me/embed/movie?imdb=${imdbId}`;
+  if (subProxyUrl) {
+    return `${base}&ds_lang=id&sub_url=${encodeURIComponent(subProxyUrl)}&sub_label=Bahasa%20Indonesia&sub_lang=id`;
+  }
+  return `${base}&ds_lang=id,ms`;
 }
 
 /**
@@ -487,12 +619,12 @@ function getServerBadgeText(mode) {
   switch (mode) {
     case 'backup':
     case 'cast':
-      return 'Server 2: NontonGo HD (Sub Indo)';
+      return 'Server 2: VidSrc HD (Sub Indo)';
     case 'mirror':
     case 'hydrax':
-      return 'Server 3: Abyss / 2Embed (Mirror HD)';
+      return 'Server 3: Abyss / VidLink (Sub Indo)';
     case 'direct':
-      return 'Server 3: 2Embed HD (Mirror Alternatif)';
+      return 'Server 3: VidLink HD (Sub Indo)';
     case 'p2p':
     default:
       return 'Server 1: PlayCDN (HLS VIP • Sub Indo)';

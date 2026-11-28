@@ -680,12 +680,12 @@ function resolveFallback<T>(
               isActive: true,
             },
             {
-              server: 'Server 2: NontonGo HD (Sub Indo)',
+              server: 'Server 2: VidSrc HD (Sub Indo)',
               url: `/api/embed?episode=${encodeURIComponent(epSlug)}&server=backup`,
               isActive: false,
             },
             {
-              server: 'Server 3: Abyss / 2Embed (Mirror HD)',
+              server: 'Server 3: Abyss / VidLink (Sub Indo)',
               url: `/api/embed?episode=${encodeURIComponent(epSlug)}&server=mirror`,
               isActive: false,
             },
