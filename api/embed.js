@@ -1,20 +1,41 @@
+import fs from 'fs';
+import path from 'path';
 import { HARVESTED_HASHES } from './harvestedHashes.js';
 
-// In-memory runtime cache for scraped episode URLs
+// In-memory runtime caches
 const episodeCache = new Map();
+const imdbCache = new Map();
+let precomputedImdb = null;
 
-// Helper to check if a hash is genuine 20-26 character videonode key
-function isValidVideonodeHash(str) {
-  if (!str || typeof str !== 'string') return false;
-  const hash = str.split('/').pop().trim();
-  return hash.length >= 20 && hash.length <= 26 && !hash.includes('-') && !hash.includes('/') && !hash.includes(' ');
+function getPrecomputedImdbMap() {
+  if (!precomputedImdb) {
+    try {
+      const jsonPath = path.join(process.cwd(), 'api', 'imdbMetadata.json');
+      precomputedImdb = fs.existsSync(jsonPath)
+        ? JSON.parse(fs.readFileSync(jsonPath, 'utf8'))
+        : {};
+    } catch {
+      precomputedImdb = {};
+    }
+  }
+  return precomputedImdb;
 }
 
-// Extract clean hash from videonode URL or string
+// Genuine videonode hashes are base64url (20-26 chars, may contain '-' and '_', always mixed-case unlike lowercase slugs)
+function isValidVideonodeHash(str) {
+  if (!str || typeof str !== 'string') return false;
+  const hash = str.split('/').pop().split('?')[0].trim();
+  return /^[A-Za-z0-9_-]{20,26}$/.test(hash) && /[A-Z]/.test(hash);
+}
+
+// Extract clean base64url hash (including hyphens) from videonode URL or raw hash
 function extractHash(urlOrHash) {
   if (!urlOrHash || typeof urlOrHash !== 'string') return '';
-  const match = urlOrHash.match(/\/iframe3\/[^/]+\/([a-zA-Z0-9_]{20,26})/i) || urlOrHash.match(/([a-zA-Z0-9_]{22})/);
-  return match ? match[1] : '';
+  const urlMatch = urlOrHash.match(/\/iframe3\/[^/]+\/([A-Za-z0-9_-]{20,26})(?:[/?#]|$)/i);
+  if (urlMatch && isValidVideonodeHash(urlMatch[1])) return urlMatch[1];
+  const trimmed = urlOrHash.split('?')[0].trim();
+  if (isValidVideonodeHash(trimmed)) return trimmed;
+  return '';
 }
 
 // Built-in verified high-speed seeds from harvested hashes
@@ -104,112 +125,254 @@ export default async function handler(req, res) {
   }
 
   // 3. ACTION: Resolve Stream and Render Player
-  let serverMode = String(server || 'p2p').toLowerCase();
-  let requestedHost = 'p2p';
-  if (serverMode === 'backup' || serverMode === 'cast') {
-    requestedHost = 'cast';
-  } else if (serverMode === 'mirror' || serverMode === 'hydrax' || serverMode === 'multiembed') {
-    requestedHost = 'hydrax';
-  } else if (serverMode === 'direct' || serverMode === 'vidsrc') {
-    requestedHost = 'cast';
-  }
-
   let targetUrl = queryUrl ? decodeURIComponent(queryUrl) : '';
   const cleanEpParam = episode ? decodeURIComponent(episode).trim() : '';
 
-  // Resolve all available hashes (p2p, cast, hydrax) for this episode/slug
+  // Infer server mode from explicit query param or upstream videonode host path
+  let serverMode = req.query.server ? String(req.query.server).toLowerCase() : '';
+  if (!serverMode) {
+    if (targetUrl.includes('/iframe3/cast/')) serverMode = 'backup';
+    else if (targetUrl.includes('/iframe3/hydrax/')) serverMode = 'mirror';
+    else serverMode = 'p2p';
+  }
+
   const slugFromUrl = targetUrl
     ? targetUrl.replace(/^https?:\/\/[^/]+\//, '').replace(/\/iframe3\/[^/]+\//, '').split('?')[0]
     : '';
-  const slugTarget = cleanEpParam || slugFromUrl;
-  const hashes = slugTarget ? await resolveVideonodeHashesForEpisode(slugTarget) : null;
+  const slugTarget = cleanEpParam || (slugFromUrl && !isValidVideonodeHash(slugFromUrl) ? slugFromUrl : '');
+  const directHash = extractHash(targetUrl);
 
-  // Extract hash directly if provided in queryUrl
-  let directHash = extractHash(targetUrl);
-
-  // Pick target active host and hash
-  let activeHost = 'p2p';
-  let activeHash = '';
-
-  if (hashes) {
-    if (requestedHost === 'cast' && hashes.cast) {
-      activeHost = 'cast';
-      activeHash = hashes.cast;
-    } else if (requestedHost === 'hydrax' && hashes.hydrax) {
-      activeHost = 'hydrax';
-      activeHash = hashes.hydrax;
-    } else if (hashes.p2p) {
-      activeHost = 'p2p';
-      activeHash = hashes.p2p;
-    } else if (hashes.cast) {
-      activeHost = 'cast';
-      activeHash = hashes.cast;
-    } else if (hashes.hydrax) {
-      activeHost = 'hydrax';
-      activeHash = hashes.hydrax;
+  let cachedHashes;
+  const getHashes = async () => {
+    if (cachedHashes === undefined) {
+      cachedHashes = slugTarget ? await resolveVideonodeHashesForEpisode(slugTarget) : null;
     }
-  }
+    return cachedHashes;
+  };
+  const getP2pHash = async () => {
+    const h = await getHashes();
+    return h?.p2p || (targetUrl.includes('/p2p/') ? directHash : '') || (serverMode === 'p2p' ? directHash : '');
+  };
+  const getHydraxHash = async () => {
+    const h = await getHashes();
+    return h?.hydrax || (targetUrl.includes('/hydrax/') ? directHash : '');
+  };
 
-  // Fallback to directly extracted hash
-  if (!activeHash && directHash) {
-    activeHash = directHash;
-    activeHost = requestedHost === 'cast' ? 'cast' : (requestedHost === 'hydrax' ? 'hydrax' : 'p2p');
-  }
+  const sendPlaycdn = async () => {
+    const stream = await resolvePlaycdnStream(await getP2pHash());
+    if (!stream) return false;
+    const proxiedM3u8Url = `/api/embed?action=m3u8&url=${encodeURIComponent(stream.fileUrl)}`;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.status(200).send(renderCustomPlayer(proxiedM3u8Url, stream.title, stream.poster, serverMode));
+    return true;
+  };
 
-  // If we have a genuine active videonode hash, call videonode.de API for the target host
-  if (activeHash) {
-    try {
-      const apiRes = await fetch('https://videonode.de/api.php', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Referer': `https://videonode.de/iframe3/${activeHost}/${activeHash}`,
-          'Origin': 'https://videonode.de',
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        },
-        body: `host=${encodeURIComponent(activeHost)}&id=${encodeURIComponent(activeHash)}`,
-      });
+  const sendAliveAbyss = async (badge) => {
+    const abyssUrl = await resolveAliveAbyssUrl(await getHydraxHash());
+    if (!abyssUrl) return false;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.status(200).send(renderIframePlayer(abyssUrl, badge));
+    return true;
+  };
 
-      if (apiRes.ok) {
-        const apiData = await apiRes.json();
-        if (apiData && apiData.embedUrl) {
-          // If Server 1 (p2p / PlayCDN), proxy m3u8 and render custom HLS player with Indonesian subtitles
-          if (activeHost === 'p2p' && apiData.embedUrl.includes('playcdn.de')) {
-            const slug = apiData.embedUrl.replace(/^https?:\/\/[^/]+\//, '').split('?')[0];
-            const verifyRes = await fetch(`https://playcdn.de/verify/${slug}`, {
-              headers: {
-                'User-Agent':
-                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-                'Referer': apiData.embedUrl,
-              },
-            });
+  const sendImdbProvider = async (provider, badge) => {
+    const imdbInfo = await resolveImdbForSlug(slugTarget);
+    if (!imdbInfo) return false;
+    const embedUrl = buildImdbEmbedUrl(provider, imdbInfo);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.status(200).send(renderIframePlayer(embedUrl, badge));
+    return true;
+  };
 
-            if (verifyRes.ok) {
-              const verifyData = await verifyRes.json();
-              if (verifyData && verifyData.fileUrl) {
-                const proxiedM3u8Url = `/api/embed?action=m3u8&url=${encodeURIComponent(verifyData.fileUrl)}`;
-                res.setHeader('Content-Type', 'text/html; charset=utf-8');
-                return res
-                  .status(200)
-                  .send(renderCustomPlayer(proxiedM3u8Url, verifyData.title, verifyData.poster, serverMode));
-              }
-            }
-          }
-
-          // For Server 2 (Turbovip / mfw09.org) and Server 3 (Hydrax / abyssplayer.com), render isolated high-speed iframe player
-          res.setHeader('Content-Type', 'text/html; charset=utf-8');
-          return res.status(200).send(renderIframePlayer(apiData.embedUrl, getServerBadgeText(serverMode)));
-        }
-      }
-    } catch (apiErr) {
-      console.warn('videonode api.php request failed:', apiErr.message);
-    }
+  // Route per server with automatic recovery when an upstream host is DMCA'd or missing
+  if (serverMode === 'backup' || serverMode === 'cast') {
+    // Server 2: NontonGo HD (replaces domain-blocked mfw09.org) -> fallback Abyss -> PlayCDN
+    if (await sendImdbProvider('nontongo', 'Server 2: NontonGo HD (Sub Indo)')) return;
+    if (await sendAliveAbyss('Server 2: Abyss Mirror (Sub Indo)')) return;
+    if (await sendPlaycdn()) return;
+  } else if (serverMode === 'mirror' || serverMode === 'hydrax' || serverMode === 'multiembed') {
+    // Server 3: AbyssPlayer (only when verified alive / non-DMCA) -> fallback 2Embed HD -> PlayCDN
+    if (await sendAliveAbyss('Server 3: Hydrax (Abyss Mirror • Sub Indo)')) return;
+    if (await sendImdbProvider('2embed', 'Server 3: 2Embed HD (Mirror Alternatif)')) return;
+    if (await sendPlaycdn()) return;
+  } else if (serverMode === 'direct' || serverMode === 'vidsrc') {
+    if (await sendImdbProvider('2embed', 'Server 3: 2Embed HD (Mirror Alternatif)')) return;
+    if (await sendPlaycdn()) return;
+  } else {
+    // Server 1: PlayCDN HLS VIP -> fallback alive Abyss -> NontonGo HD -> 2Embed HD
+    if (await sendPlaycdn()) return;
+    if (await sendAliveAbyss('Server 1: Abyss Mirror (Sub Indo)')) return;
+    if (await sendImdbProvider('nontongo', 'Server 1: NontonGo HD (Sub Indo)')) return;
+    if (await sendImdbProvider('2embed', 'Server 1: 2Embed HD')) return;
   }
 
   // Fallback player if resolution or stream was unavailable
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   return res.status(200).send(renderFallbackPlayer(cleanEpParam || targetUrl, serverMode));
+}
+
+async function fetchVideonodeEmbed(host, hash) {
+  if (!hash || !isValidVideonodeHash(hash)) return null;
+  try {
+    const apiRes = await fetch('https://videonode.de/api.php', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Referer': `https://videonode.de/iframe3/${host}/${hash}`,
+        'Origin': 'https://videonode.de',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      },
+      body: `host=${encodeURIComponent(host)}&id=${encodeURIComponent(hash)}`,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!apiRes.ok) return null;
+    const apiData = await apiRes.json();
+    return apiData?.embedUrl || null;
+  } catch (err) {
+    console.warn(`videonode api.php (${host}) failed:`, err.message);
+    return null;
+  }
+}
+
+async function resolvePlaycdnStream(hash) {
+  const embedUrl = await fetchVideonodeEmbed('p2p', hash);
+  if (!embedUrl || !embedUrl.includes('playcdn.de')) return null;
+  try {
+    const slug = embedUrl.replace(/^https?:\/\/[^/]+\//, '').split('?')[0];
+    const verifyRes = await fetch(`https://playcdn.de/verify/${slug}`, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Referer': embedUrl,
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!verifyRes.ok) return null;
+    const verifyData = await verifyRes.json();
+    if (!verifyData?.fileUrl) return null;
+    return verifyData;
+  } catch (err) {
+    console.warn('playcdn verify failed:', err.message);
+    return null;
+  }
+}
+
+async function resolveAliveAbyssUrl(hash) {
+  const embedUrl = await fetchVideonodeEmbed('hydrax', hash);
+  if (!embedUrl) return null;
+  try {
+    // Reject DMCA takedowns and deleted videos before rendering iframe
+    const checkRes = await fetch(embedUrl, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!checkRes.ok) return null;
+    const html = await checkRes.text();
+    if (
+      html.length < 2500 ||
+      /take down by dmca|file not found|video not found|has been removed|404 not found/i.test(html)
+    ) {
+      return null;
+    }
+    return embedUrl;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveImdbForSlug(slug) {
+  if (!slug || typeof slug !== 'string') return null;
+  const cleanSlug = decodeURIComponent(slug).replace(/^\//, '').trim();
+  if (!cleanSlug || isValidVideonodeHash(cleanSlug) || !cleanSlug.includes('-')) return null;
+
+  const cacheKey = cleanSlug.toLowerCase();
+  if (imdbCache.has(cacheKey)) return imdbCache.get(cacheKey);
+
+  const epMatch = cleanSlug.match(/-season-(\d+)-episode-(\d+)/i) || cleanSlug.match(/-episode-(\d+)/i);
+  const isSeriesSlug = Boolean(epMatch);
+  const season = epMatch && epMatch[2] ? parseInt(epMatch[1], 10) : 1;
+  const episode = epMatch && epMatch[2] ? parseInt(epMatch[2], 10) : (epMatch ? parseInt(epMatch[1], 10) : 1);
+
+  const yearMatch = cleanSlug.match(/-(\d{4})$/);
+  const slugYear = yearMatch ? parseInt(yearMatch[1], 10) : null;
+
+  const seriesSlug = cleanSlug.replace(/-season-\d+-episode-\d+.*$/i, '').replace(/-episode-\d+.*$/i, '');
+  const cleanTitle = seriesSlug.replace(/-\d{4}$/, '').replace(/[-_]+/g, ' ').trim();
+  if (cleanTitle.length < 2) return null;
+
+  // 1. Check precomputed IMDb metadata first (strict 'tt' + year validation)
+  const metaMap = getPrecomputedImdbMap();
+  const pre =
+    metaMap[cleanSlug] ||
+    metaMap[seriesSlug] ||
+    metaMap[`${seriesSlug}-${slugYear}`] ||
+    metaMap[cleanTitle.toLowerCase().replace(/\s+/g, '-')];
+  if (
+    pre?.imdbId &&
+    /^tt\d+$/.test(pre.imdbId) &&
+    (!slugYear || !pre.year || Math.abs(Number(pre.year) - slugYear) <= 1)
+  ) {
+    const result = { imdbId: pre.imdbId, isSeries: isSeriesSlug, season, episode };
+    imdbCache.set(cacheKey, result);
+    return result;
+  }
+
+  // 2. Live lookup via IMDb public suggestion endpoint
+  try {
+    const q = encodeURIComponent(cleanTitle.toLowerCase());
+    const r = await fetch(`https://v3.sg.media-imdb.com/suggestion/x/${q}.json`, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!r.ok) return null;
+    const data = await r.json();
+    const candidates = (data?.d || []).filter(
+      (x) =>
+        x?.id &&
+        /^tt\d+$/.test(x.id) &&
+        ['movie', 'tvSeries', 'tvMiniSeries', 'tvMovie', 'feature', 'TV series'].includes(x.qid || x.q)
+    );
+    if (candidates.length === 0) return null;
+
+    const isTv = (x) => ['tvSeries', 'tvMiniSeries', 'TV series'].includes(x.qid || x.q);
+    const typeMatches = candidates.filter((x) => (isSeriesSlug ? isTv(x) : !isTv(x)));
+    const pool = typeMatches.length > 0 ? typeMatches : candidates;
+
+    const best =
+      (slugYear && pool.find((x) => Number(x.y) === slugYear)) ||
+      (slugYear && pool.find((x) => x.y && Math.abs(Number(x.y) - slugYear) <= 1)) ||
+      pool[0];
+
+    if (!best?.id) return null;
+    const result = {
+      imdbId: best.id,
+      isSeries: isSeriesSlug || isTv(best),
+      season,
+      episode,
+    };
+    imdbCache.set(cacheKey, result);
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+function buildImdbEmbedUrl(provider, { imdbId, isSeries, season, episode }) {
+  if (provider === 'nontongo') {
+    return isSeries
+      ? `https://www.nontongo.win/embed/tv/${imdbId}/${season}/${episode}`
+      : `https://www.nontongo.win/embed/movie/${imdbId}`;
+  }
+  return isSeries
+    ? `https://www.2embed.cc/embedtv/${imdbId}&s=${season}&e=${episode}`
+    : `https://www.2embed.cc/embed/${imdbId}`;
 }
 
 /**
@@ -267,33 +430,24 @@ async function resolveVideonodeHashesForEpisode(episodeSlug) {
     }
   }
 
-  // 2. Upstream live scrape fallback from LK21 and NontonDrama
-  const crawlCandidates = [
+  // 2. Upstream live scrape fallback from LK21 and NontonDrama (parallel with 2.5s cap to stay under Vercel timeout)
+  const crawlCandidates = [...new Set([
     `https://tv12.lk21official.cc/${cleanEp}`,
     `https://tv.nontondrama.vip/${cleanEp}`,
     `https://tv.nontondrama.vip/${seriesBase}-season-1-episode-${currentEpNum}-${year}`,
-    `https://tv.nontondrama.vip/${seriesBase}-season-1-episode-${currentEpNum}-2026`,
-    `https://tv.nontondrama.vip/${seriesBase}-season-1-episode-${currentEpNum}`,
-    `https://tv12.lk21official.cc/${cleanBase}`,
-    `https://tv.nontondrama.vip/${cleanBase}`,
-  ];
+  ])];
 
-  const seen = new Set();
-  for (const pageUrl of crawlCandidates) {
-    if (seen.has(pageUrl)) continue;
-    seen.add(pageUrl);
-
-    try {
+  const scrapeResults = await Promise.allSettled(
+    crawlCandidates.map(async (pageUrl) => {
       const res = await fetch(pageUrl, {
         headers: {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
           'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         },
-        signal: AbortSignal.timeout(3500),
+        signal: AbortSignal.timeout(2500),
       });
-
-      if (!res.ok) continue;
+      if (!res.ok) return null;
 
       const html = await res.text();
       const p2pMatch =
@@ -310,13 +464,14 @@ async function resolveVideonodeHashesForEpisode(episodeSlug) {
       const cast = castMatch && isValidVideonodeHash(castMatch[1]) ? castMatch[1] : null;
       const hydrax = hydraxMatch && isValidVideonodeHash(hydraxMatch[1]) ? hydraxMatch[1] : null;
 
-      if (p2p || cast || hydrax) {
-        const result = { p2p, cast, hydrax };
-        episodeCache.set(cacheKey, result);
-        return result;
-      }
-    } catch {
-      // Continue to next URL
+      return p2p || cast || hydrax ? { p2p, cast, hydrax } : null;
+    })
+  );
+
+  for (const r of scrapeResults) {
+    if (r.status === 'fulfilled' && r.value) {
+      episodeCache.set(cacheKey, r.value);
+      return r.value;
     }
   }
 
@@ -332,12 +487,12 @@ function getServerBadgeText(mode) {
   switch (mode) {
     case 'backup':
     case 'cast':
-      return 'Server 2: Turbovip (Fast Stream • MFW CDN)';
+      return 'Server 2: NontonGo HD (Sub Indo)';
     case 'mirror':
     case 'hydrax':
-      return 'Server 3: Hydrax (Abyss Mirror • HD CDN)';
+      return 'Server 3: Abyss / 2Embed (Mirror HD)';
     case 'direct':
-      return 'Server 4: Direct HD (Server Ringan)';
+      return 'Server 3: 2Embed HD (Mirror Alternatif)';
     case 'p2p':
     default:
       return 'Server 1: PlayCDN (HLS VIP • Sub Indo)';

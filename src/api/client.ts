@@ -675,23 +675,18 @@ function resolveFallback<T>(
           defaultStreamUrl: `/api/embed?episode=${encodeURIComponent(epSlug)}&server=p2p`,
           servers: [
             {
-              server: 'Server 1: HLS VIP (PlayCDN Ultra HD)',
+              server: 'Server 1: PlayCDN (HLS VIP)',
               url: `/api/embed?episode=${encodeURIComponent(epSlug)}&server=p2p`,
               isActive: true,
             },
             {
-              server: 'Server 2: HLS Cadangan (Server Cepat)',
+              server: 'Server 2: NontonGo HD (Sub Indo)',
               url: `/api/embed?episode=${encodeURIComponent(epSlug)}&server=backup`,
               isActive: false,
             },
             {
-              server: 'Server 3: HD Mirror (Stream Stabil)',
+              server: 'Server 3: Abyss / 2Embed (Mirror HD)',
               url: `/api/embed?episode=${encodeURIComponent(epSlug)}&server=mirror`,
-              isActive: false,
-            },
-            {
-              server: 'Server 4: Direct HD Stream (Server Ringan)',
-              url: `/api/embed?episode=${encodeURIComponent(epSlug)}&server=direct`,
               isActive: false,
             },
           ],

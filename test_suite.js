@@ -174,25 +174,46 @@ async function runApiTests() {
   assert.ok(resP2P.body.includes('action=m3u8'), 'P2P player contains proxied m3u8 action');
   assert.ok(resP2P.body.includes('Hls.isSupported()'), 'P2P player contains Hls.js initialization');
 
-  // 4b. CAST host / secondary server resolution into clean HLS player
-  const resCast = createMockRes();
-  await embedHandler({ method: 'GET', query: { episode: 'doctor-x-age-white-mafia-season-1-episode-1-2026', server: 'cast' } }, resCast);
-  assert.strictEqual(resCast.statusCode, 200);
-  assert.ok(resCast.body.includes('action=m3u8'), 'CAST server maps to robust HLS stream');
+  // 4b. Hyphenated base64url hash (Fast X) resolves to PlayCDN HLS player instead of dropping hash
+  const resFastXP2P = createMockRes();
+  await embedHandler({ method: 'GET', query: { episode: 'fast-x-2023', server: 'p2p' } }, resFastXP2P);
+  assert.strictEqual(resFastXP2P.statusCode, 200);
+  assert.ok(resFastXP2P.body.includes('action=m3u8'), 'Fast X P2P resolves hyphenated hash to PlayCDN HLS');
+  assert.ok(resFastXP2P.body.includes('Fast X'), 'Fast X title loaded from PlayCDN');
 
-  // 4c. M3U8 proxy & segment URL rewriter
+  // 4c. Server 2 (backup/cast) resolves to embeddable NontonGo HD (not domain-blocked mfw09.org)
+  const resBackup = createMockRes();
+  await embedHandler({ method: 'GET', query: { episode: 'fast-x-2023', server: 'backup' } }, resBackup);
+  assert.strictEqual(resBackup.statusCode, 200);
+  assert.ok(resBackup.body.includes('nontongo.win/embed/movie/tt5433140'), 'Server 2 resolves Fast X to NontonGo HD');
+  assert.ok(!resBackup.body.includes('mfw09.org'), 'Server 2 never serves domain-blocked mfw09.org');
+
+  // 4d. Server 3 (mirror/hydrax) auto-recovers from DMCA on AbyssPlayer to 2Embed HD for Fast X
+  const resMirrorFastX = createMockRes();
+  await embedHandler({ method: 'GET', query: { episode: 'fast-x-2023', server: 'mirror' } }, resMirrorFastX);
+  assert.strictEqual(resMirrorFastX.statusCode, 200);
+  assert.ok(resMirrorFastX.body.includes('2embed.cc/embed/tt5433140'), 'Server 3 falls back to 2Embed when Abyss is DMCA');
+  assert.ok(!resMirrorFastX.body.includes('abyssplayer.com/ROwEutPaXk'), 'Server 3 does not render DMCA Abyss link');
+
+  // 4e. Server 3 (mirror/hydrax) keeps live AbyssPlayer when not DMCA (Doctor X)
+  const resMirrorDoc = createMockRes();
+  await embedHandler({ method: 'GET', query: { episode: 'doctor-x-age-white-mafia-season-1-episode-1-2026', server: 'mirror' } }, resMirrorDoc);
+  assert.strictEqual(resMirrorDoc.statusCode, 200);
+  assert.ok(resMirrorDoc.body.includes('abyssplayer.com/'), 'Server 3 serves live AbyssPlayer when healthy');
+
+  // 4f. M3U8 proxy & segment URL rewriter
   const resM3u8 = createMockRes();
   await embedHandler({ method: 'GET', query: { action: 'm3u8', url: 'https://stream.playcdn.de/playlist/897ca92d9f320b964ab3c52faa85d442/1/0.m3u8?x=1' } }, resM3u8);
   assert.strictEqual(resM3u8.statusCode, 200);
   assert.ok(resM3u8.body.includes('/api/embed?action=segment'), 'M3u8 playlist lines rewritten to proxy segments');
 
-  // 4d. Fallback on invalid stream URL
+  // 4g. Fallback on invalid stream URL
   const resFallback = createMockRes();
   await embedHandler({ method: 'GET', query: { url: 'https://videonode.de/invalid' } }, resFallback);
   assert.strictEqual(resFallback.statusCode, 200);
   assert.ok(resFallback.body.includes('Menghubungkan Server Video') || resFallback.body.includes('Server'), 'Fallback player renders gracefully');
 
-  // 4e. Dynamic distinct episode resolution (Doctor X must not be Seven Havens)
+  // 4h. Dynamic distinct episode resolution (Doctor X must not be Seven Havens)
   const resDoctorX = createMockRes();
   await embedHandler({ method: 'GET', query: { episode: 'doctor-x-age-white-mafia-season-1-episode-1-2026' } }, resDoctorX);
   assert.strictEqual(resDoctorX.statusCode, 200);
