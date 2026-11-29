@@ -43,7 +43,7 @@ export const RatingBadge: React.FC<RatingBadgeProps> = ({
         'inline-flex items-center font-bold rounded-md backdrop-blur-md shadow-sm select-none',
         hasImdb
           ? 'bg-amber-400 text-slate-950 border border-amber-300'
-          : 'bg-amber-500/15 text-amber-300 border border-amber-500/30',
+          : 'bg-slate-950/90 text-amber-400 border border-amber-400/40',
         sizeClasses[size],
         className
       )}

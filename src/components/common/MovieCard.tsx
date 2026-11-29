@@ -103,10 +103,10 @@ export const MovieCard: React.FC<MovieCardProps> = ({
             onClick={handleWatchlistClick}
             aria-label={isSaved ? 'Hapus dari Watchlist' : 'Tambah ke Watchlist'}
             className={cn(
-              'absolute bottom-3 right-3 z-20 w-8 h-8 rounded-full flex items-center justify-center transition-all duration-200 backdrop-blur-md shadow-lg cursor-pointer',
+              'absolute bottom-2.5 right-2.5 z-20 w-9 h-9 rounded-full flex items-center justify-center transition-all duration-200 backdrop-blur-md shadow-lg cursor-pointer',
               isSaved
                 ? 'bg-rose-600 text-white opacity-100'
-                : 'bg-black/60 text-slate-300 opacity-0 group-hover:opacity-100 hover:bg-rose-600 hover:text-white hover:scale-110'
+                : 'bg-black/75 text-slate-200 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-rose-600 hover:text-white hover:scale-110'
             )}
           >
             {isSaved ? (

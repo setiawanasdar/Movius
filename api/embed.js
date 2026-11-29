@@ -98,6 +98,7 @@ export default async function handler(req, res) {
     'Content-Security-Policy',
     "frame-ancestors 'self' https://movius-nine.vercel.app http://localhost:* http://127.0.0.1:*"
   );
+  res.setHeader('Permissions-Policy', 'fullscreen=*');
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
@@ -702,8 +703,10 @@ function renderIframePlayer(embedUrl, serverTitle) {
   <iframe
     id="video-frame"
     src="${escapeHtml(embedUrl)}"
-    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen *"
     allowfullscreen
+    webkitallowfullscreen
+    mozallowfullscreen
   ></iframe>
 </body>
 </html>`;

@@ -100,7 +100,7 @@ export const ContinueWatchingRow: React.FC = () => {
                     removeFromHistory(item.seriesSlug, item.seriesTitle);
                   }}
                   aria-label="Hapus dari daftar lanjut menonton"
-                  className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/60 hover:bg-rose-600 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all duration-200 cursor-pointer z-10"
+                  className="absolute top-2 right-2 w-9 h-9 rounded-full bg-black/75 hover:bg-rose-600 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all duration-200 cursor-pointer z-10"
                 >
                   <X className="w-4 h-4" />
                 </button>

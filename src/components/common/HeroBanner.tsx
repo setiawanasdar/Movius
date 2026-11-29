@@ -174,18 +174,22 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ items, loading = false }
         {/* Carousel controls & Dots */}
         {featuredItems.length > 1 && (
           <div className="flex items-center justify-between pt-6 border-t border-white/10 mt-6">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1">
               {featuredItems.map((_, idx) => (
                 <button
                   key={idx}
                   onClick={() => setCurrentIndex(idx)}
                   aria-label={`Slide ke ${idx + 1}`}
-                  className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
-                    idx === currentIndex
-                      ? 'w-8 bg-rose-600'
-                      : 'w-2 bg-slate-600 hover:bg-slate-400'
-                  }`}
-                />
+                  className="py-3 px-1 flex items-center justify-center cursor-pointer"
+                >
+                  <span
+                    className={`h-1.5 rounded-full transition-all duration-300 block ${
+                      idx === currentIndex
+                        ? 'w-8 bg-rose-600'
+                        : 'w-2.5 bg-slate-500 hover:bg-slate-300'
+                    }`}
+                  />
+                </button>
               ))}
             </div>
 
@@ -195,18 +199,18 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ items, loading = false }
                   setCurrentIndex((prev) => (prev - 1 + featuredItems.length) % featuredItems.length)
                 }
                 aria-label="Slide sebelumnya"
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white backdrop-blur-md cursor-pointer transition-colors"
+                className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white backdrop-blur-md cursor-pointer transition-colors"
               >
-                <ChevronLeft className="w-4 h-4" />
+                <ChevronLeft className="w-5 h-5" />
               </button>
               <button
                 onClick={() =>
                   setCurrentIndex((prev) => (prev + 1) % featuredItems.length)
                 }
                 aria-label="Slide berikutnya"
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white backdrop-blur-md cursor-pointer transition-colors"
+                className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white backdrop-blur-md cursor-pointer transition-colors"
               >
-                <ChevronRight className="w-4 h-4" />
+                <ChevronRight className="w-5 h-5" />
               </button>
             </div>
           </div>

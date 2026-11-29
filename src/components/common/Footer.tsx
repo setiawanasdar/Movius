@@ -4,7 +4,7 @@ import { Film, Heart, ShieldCheck, Zap } from 'lucide-react';
 
 export const Footer: React.FC = () => {
   return (
-    <footer className="mt-auto border-t border-slate-800/80 bg-slate-950/70 pt-12 pb-24 md:pb-12 text-slate-400 text-xs select-none">
+    <footer className="mt-auto border-t border-slate-800/80 bg-slate-950/70 pt-12 pb-24 lg:pb-12 text-slate-400 text-xs select-none">
       <div className="max-w-7xl mx-auto px-4 md:px-8 flex flex-col gap-8">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-8">
           {/* Brand info */}

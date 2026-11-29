@@ -215,7 +215,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             src={getPlayerEmbedSrc(activeServerUrl)}
             title={streamData.title}
             className="w-full h-full border-0 absolute inset-0"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen *"
             allowFullScreen
             onLoad={() => {
               setIsIframeLoading(false);

@@ -188,6 +188,7 @@ async function runApiTests() {
   assert.ok(resBackup.body.includes('vidsrc.me/embed/movie?imdb=tt5433140'), 'Server 2 resolves Fast X to VidSrc HD');
   assert.ok(resBackup.body.includes('ds_lang=id'), 'Server 2 sets default Indonesian subtitle language');
   assert.ok(resBackup.body.includes('sub_url='), 'Server 2 injects clean Indonesian WebVTT track');
+  assert.ok(resBackup.body.includes('fullscreen *') && resBackup.headers['Permissions-Policy'] === 'fullscreen=*', 'Server 2 delegates fullscreen across nested cross-origin iframes');
   assert.ok(!resBackup.body.includes('nontongo.win') && !resBackup.body.includes('mfw09.org'), 'Server 2 never serves no-sub NontonGo or blocked mfw09');
 
   // 4d. Server 3 (mirror/hydrax) auto-recovers from DMCA on AbyssPlayer to VidFast HD with Indonesian subtitle

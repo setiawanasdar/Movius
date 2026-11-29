@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Film, Compass, Bookmark, History, Menu, X, Flame, Sparkles } from 'lucide-react';
+import { Film, Compass, Bookmark, History, Menu, X, Flame, Sparkles, Search } from 'lucide-react';
 import { SearchBar } from './SearchBar';
 import { useWatchlistStore } from '../../stores/useWatchlistStore';
 import { cn } from '../../utils/cn';
@@ -106,9 +106,9 @@ export const Navbar: React.FC = () => {
           <Link
             to="/search"
             aria-label="Pencarian"
-            className="sm:hidden p-2 rounded-xl text-slate-300 hover:text-white bg-slate-800/60"
+            className="sm:hidden p-2.5 rounded-xl text-slate-300 hover:text-white bg-slate-800/60"
           >
-            <Compass className="w-5 h-5" />
+            <Search className="w-5 h-5" />
           </Link>
           <button
             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
