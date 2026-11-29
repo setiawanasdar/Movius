@@ -149,6 +149,8 @@ export type CatalogCategory =
   | 'latest'
   | 'movies'
   | 'series'
+  | 'global-movies'
+  | 'global-series'
   | 'drakor'
   | 'ongoing'
   | 'completed'

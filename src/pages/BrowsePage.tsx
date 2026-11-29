@@ -13,6 +13,8 @@ import { cn } from '../utils/cn';
 
 const CATEGORIES: { id: CatalogCategory; label: string }[] = [
   { id: 'popular', label: 'Top & Populer' },
+  { id: 'global-movies', label: 'Film Global (IMDb)' },
+  { id: 'global-series', label: 'Serial Global (IMDb)' },
   { id: 'movies', label: 'Film Bioskop' },
   { id: 'series', label: 'Serial TV' },
   { id: 'latest', label: 'Rilis Terbaru' },
@@ -57,7 +59,13 @@ export const BrowsePage: React.FC = () => {
 
     try {
       const hasCombinedFilters = Boolean(
-        genreParam || countryParam || yearParam || categoryParam === 'movies' || categoryParam === 'series'
+        genreParam ||
+          countryParam ||
+          yearParam ||
+          categoryParam === 'movies' ||
+          categoryParam === 'series' ||
+          categoryParam === 'global-movies' ||
+          categoryParam === 'global-series'
       );
       const res = hasCombinedFilters
         ? await movieApi.browse({
@@ -120,7 +128,7 @@ export const BrowsePage: React.FC = () => {
           )}
         </h1>
         <p className="text-sm text-slate-400">
-          Koleksi terlengkap film bioskop dan serial drama mancanegara subtitle Indonesia dari LK21 dan NontonDrama.
+          Koleksi lengkap film bioskop & serial multi-season subtitle Indonesia (LK21, NontonDrama & IMDb Global).
         </p>
       </div>
 

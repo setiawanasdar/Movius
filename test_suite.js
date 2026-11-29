@@ -195,9 +195,36 @@ async function runApiTests() {
   const resMirrorFastX = createMockRes();
   await embedHandler({ method: 'GET', query: { episode: 'fast-x-2023', server: 'mirror' } }, resMirrorFastX);
   assert.strictEqual(resMirrorFastX.statusCode, 200);
-  assert.ok(resMirrorFastX.body.includes('vidfast.vc/movie/385687?sub=id'), 'Server 3 falls back to VidFast HD when Abyss is DMCA');
+  assert.ok(resMirrorFastX.body.includes('vidfast.vc/movie/tt5433140?sub=id'), 'Server 3 falls back to VidFast HD (direct IMDb ID) when Abyss is DMCA');
   assert.ok(!resMirrorFastX.body.includes('abyssplayer.com/ROwEutPaXk'), 'Server 3 does not render DMCA Abyss link');
   assert.ok(!resMirrorFastX.body.includes('vidlink.pro'), 'Server 3 does not render broken VidLink frame');
+
+  // 4d-global. Global IMDb slugs (A Minecraft Movie, Dark S2E5) & Multi-Season Local Series (Breaking Bad S5E16 vs S1E1)
+  const resMinecraft = createMockRes();
+  await embedHandler({ method: 'GET', query: { episode: 'a-minecraft-movie-2025-tt3566834', server: 'backup' } }, resMinecraft);
+  assert.strictEqual(resMinecraft.statusCode, 200);
+  assert.ok(resMinecraft.body.includes('vidsrc.me/embed/movie?imdb=tt3566834'), 'Minecraft Movie resolves directly from tt3566834');
+  assert.ok(resMinecraft.body.includes('ds_lang=id'), 'Minecraft Movie enables Indonesian subtitle');
+
+  const resMinecraftMirror = createMockRes();
+  await embedHandler({ method: 'GET', query: { episode: 'a-minecraft-movie-2025-tt3566834', server: 'mirror' } }, resMinecraftMirror);
+  assert.strictEqual(resMinecraftMirror.statusCode, 200);
+  assert.ok(resMinecraftMirror.body.includes('vidfast.vc/movie/tt3566834?sub=id'), 'Minecraft Movie Server 2/3 uses VidFast with IMDb ID');
+
+  const resDarkS2E5 = createMockRes();
+  await embedHandler({ method: 'GET', query: { episode: 'dark-2017-tt5753856-season-2-episode-5', server: 'backup' } }, resDarkS2E5);
+  assert.strictEqual(resDarkS2E5.statusCode, 200);
+  assert.ok(resDarkS2E5.body.includes('vidsrc.me/embed/tv?imdb=tt5753856&amp;season=2&amp;episode=5'), 'Dark S2E5 resolves exact season & episode');
+
+  const resBbS5E16 = createMockRes();
+  await embedHandler({ method: 'GET', query: { episode: 'breaking-bad-season-5-episode-16-2008', server: 'p2p' } }, resBbS5E16);
+  assert.strictEqual(resBbS5E16.statusCode, 200);
+  assert.ok(resBbS5E16.body.includes('vidsrc.me/embed/tv?imdb=tt0903747&amp;season=5&amp;episode=16'), 'Breaking Bad S5E16 does NOT fall back to S1 PlayCDN hash and plays exact S5E16');
+
+  const resBbS1E1 = createMockRes();
+  await embedHandler({ method: 'GET', query: { episode: 'breaking-bad-season-1-episode-1-2008', server: 'p2p' } }, resBbS1E1);
+  assert.strictEqual(resBbS1E1.statusCode, 200);
+  assert.ok(resBbS1E1.body.includes('action=m3u8'), 'Breaking Bad S1E1 preserves harvested PlayCDN HLS VIP stream');
 
   // 4d-sub. Indonesian WebVTT subtitle proxy returns clean VTT without gambling spam
   const resSub = createMockRes();

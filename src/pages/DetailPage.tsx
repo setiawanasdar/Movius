@@ -58,39 +58,46 @@ export const DetailPage: React.FC = () => {
         setSelectedSeason(data.seasons[0].season);
       }
 
-      // Live on-demand IMDb enrichment for missing poster, synopsis, director, or cast
-      fetch(`/api/imdb?slug=${encodeURIComponent(slug)}&query=${encodeURIComponent(data.title)}&year=${data.year || ''}`)
-        .then((r) => r.json())
-        .then((json) => {
-          if (json.success && json.results) {
-            const meta = json.results;
-            setSeries((prev) => {
-              if (!prev) return prev;
-              const metaRating = Number(meta.rating);
-              const cleanRating = metaRating > 0 && metaRating < 9.8 ? metaRating : prev.rating;
-              return {
-                ...prev,
-                title: meta.title || prev.title,
-                poster:
-                  meta.poster && meta.poster.includes('amazon.com')
-                    ? meta.poster
-                    : prev.poster || meta.poster,
-                backdrop: meta.backdrop || prev.backdrop,
-                synopsis: meta.synopsis || prev.synopsis,
-                rating: cleanRating,
-                imdbRating: cleanRating,
-                imdbId: meta.imdbId || prev.imdbId,
-                metadata: {
-                  ...prev.metadata,
-                  director: meta.director || prev.metadata?.director,
-                  cast: meta.cast?.length ? meta.cast : prev.metadata?.cast,
-                  genres: meta.genres?.length ? meta.genres : prev.metadata?.genres,
-                },
-              };
-            });
-          }
-        })
-        .catch(() => {});
+      // Live on-demand IMDb enrichment only when metadata is genuinely missing (skip verified Cinemeta/IMDb payloads)
+      const needsImdbLookup =
+        !data.imdbId ||
+        !data.poster ||
+        !data.synopsis ||
+        data.synopsis.includes('Sinopsis resmi belum tersedia');
+      if (needsImdbLookup) {
+        fetch(`/api/imdb?slug=${encodeURIComponent(slug)}&query=${encodeURIComponent(data.title)}&year=${data.year || ''}`)
+          .then((r) => r.json())
+          .then((json) => {
+            if (json.success && json.results) {
+              const meta = json.results;
+              setSeries((prev) => {
+                if (!prev) return prev;
+                const metaRating = Number(meta.rating);
+                const cleanRating = metaRating > 0 && metaRating < 9.8 ? metaRating : prev.rating;
+                return {
+                  ...prev,
+                  title: meta.title || prev.title,
+                  poster:
+                    meta.poster && meta.poster.includes('amazon.com')
+                      ? meta.poster
+                      : prev.poster || meta.poster,
+                  backdrop: meta.backdrop || prev.backdrop,
+                  synopsis: meta.synopsis || prev.synopsis,
+                  rating: cleanRating,
+                  imdbRating: cleanRating,
+                  imdbId: meta.imdbId || prev.imdbId,
+                  metadata: {
+                    ...prev.metadata,
+                    director: meta.director || prev.metadata?.director,
+                    cast: meta.cast?.length ? meta.cast : prev.metadata?.cast,
+                    genres: meta.genres?.length ? meta.genres : prev.metadata?.genres,
+                  },
+                };
+              });
+            }
+          })
+          .catch(() => {});
+      }
 
       // Load related items matching primary genre (fallback to popular if fewer than 4 matches)
       const currentSlugClean = cleanSlug(slug);
@@ -260,7 +267,9 @@ export const DetailPage: React.FC = () => {
               ) : series.metadata?.totalEpisodes ? (
                 <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white/10 text-slate-200">
                   <Tv className="w-3.5 h-3.5 text-slate-400" />
-                  {series.metadata.totalEpisodes} Episode
+                  {(series.seasons?.length || series.metadata.totalSeasons || 1) > 1
+                    ? `${series.seasons?.length || series.metadata.totalSeasons} Season • ${series.metadata.totalEpisodes} Episode`
+                    : `${series.metadata.totalEpisodes} Episode`}
                 </span>
               ) : null}
             </div>
@@ -403,7 +412,7 @@ export const DetailPage: React.FC = () => {
                 </p>
               </div>
               <Link
-                to={`/watch/${firstEpisodeSlug}?series=${series.slug}`}
+                to={`/watch/${cleanSlug(firstEpisodeSlug)}?series=${cleanSlug(series.slug)}`}
                 className="shrink-0 inline-flex items-center gap-2.5 px-8 py-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-base shadow-xl shadow-rose-950/50 transition-all active:scale-95 cursor-pointer"
               >
                 <Play className="w-5 h-5 fill-white" />

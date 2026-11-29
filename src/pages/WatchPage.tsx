@@ -20,6 +20,7 @@ export const WatchPage: React.FC = () => {
 
   const [streamData, setStreamData] = useState<EpisodeStream | null>(null);
   const [seriesData, setSeriesData] = useState<SeriesDetail | null>(null);
+  const [sidebarSeason, setSidebarSeason] = useState<number>(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -37,6 +38,7 @@ export const WatchPage: React.FC = () => {
     try {
       const data = await movieApi.getEpisodeStream(episodeSlug);
       setStreamData(data);
+      setSidebarSeason(data.season || 1);
 
       const targetSeriesSlug = seriesSlugParam || data.series?.slug;
       if (targetSeriesSlug) {
@@ -83,8 +85,12 @@ export const WatchPage: React.FC = () => {
     (!streamData.navigation?.previous && !streamData.navigation?.next && (!seriesData?.seasons || seriesData.seasons.length <= 1) && (seriesData?.seasons?.[0]?.episodes?.length || 0) <= 1)
   );
 
+  const activeSidebarSeason =
+    seriesData?.seasons?.some((s) => s.season === sidebarSeason)
+      ? sidebarSeason
+      : streamData.season;
   const currentSeasonEpisodes =
-    seriesData?.seasons?.find((s) => s.season === streamData.season)?.episodes ||
+    seriesData?.seasons?.find((s) => s.season === activeSidebarSeason)?.episodes ||
     seriesData?.seasons?.[0]?.episodes ||
     [];
 
@@ -221,12 +227,30 @@ export const WatchPage: React.FC = () => {
             <div className="flex items-center justify-between pb-2 border-b border-slate-800">
               <h4 className="text-sm font-bold text-white flex items-center gap-2">
                 <ListFilter className="w-4 h-4 text-rose-500" />
-                <span>Episode Musim {streamData.season}</span>
+                <span>Episode Musim {activeSidebarSeason}</span>
               </h4>
               <span className="text-[11px] text-slate-400">
                 {currentSeasonEpisodes.length} Episode
               </span>
             </div>
+
+            {seriesData?.seasons && seriesData.seasons.length > 1 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                {seriesData.seasons.map((s) => (
+                  <button
+                    key={s.season}
+                    onClick={() => setSidebarSeason(s.season)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors ${
+                      s.season === activeSidebarSeason
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                    }`}
+                  >
+                    S{s.season}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="flex flex-col gap-2 overflow-y-auto no-scrollbar pr-1">
               {currentSeasonEpisodes.length > 0 ? (

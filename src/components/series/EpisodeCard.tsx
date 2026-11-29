@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Play, CheckCircle } from 'lucide-react';
 import type { EpisodeItem } from '../../types/movie';
 import { cn } from '../../utils/cn';
+import { cleanSlug } from '../../utils/formatters';
 
 interface EpisodeCardProps {
   episode: EpisodeItem;
@@ -19,7 +20,7 @@ export const EpisodeCard: React.FC<EpisodeCardProps> = ({
   isWatched = false,
   className,
 }) => {
-  const watchUrl = `/watch/${episode.slug}?series=${seriesSlug}`;
+  const watchUrl = `/watch/${cleanSlug(episode.slug)}?series=${cleanSlug(seriesSlug)}`;
 
   return (
     <Link

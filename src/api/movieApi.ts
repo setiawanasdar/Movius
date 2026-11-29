@@ -99,6 +99,8 @@ export const movieApi = {
         return movieApi.getLatest(page, signal);
       case 'movies':
       case 'series':
+      case 'global-movies':
+      case 'global-series':
         return movieApi.browse({ category, page }, signal);
       case 'drakor':
         return movieApi.getDrakor(page, signal);

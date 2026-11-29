@@ -242,11 +242,11 @@ export async function apiClient<T>(
   }
 
   const fetchPromise = (async () => {
-    // 3.5-second timeout controller so UI never hangs
+    // 5.5-second timeout controller (allows Vercel cold start + live Cinemeta hybrid enrichment)
     const timeoutController = new AbortController();
     const timeoutTimer = setTimeout(() => {
       timeoutController.abort();
-    }, 3500);
+    }, 5500);
 
     // Merge consumer signal with timeout
     if (options?.signal) {
@@ -376,6 +376,171 @@ function paginateCatalogList<T>(items: CatalogItem[], page: string | number = 1,
 }
 
 /**
+ * Lightweight live Cinemeta fallback helpers (used only if backend API times out or is unavailable)
+ */
+const CINEMETA_ORIGIN = 'https://v3-cinemeta.strem.io';
+
+function extractImdbIdFromSlug(str: string): string | null {
+  const m = String(str || '').match(/(tt\d{7,9})/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
+function buildCinemetaGlobalSlug(title: string, year: number | null, imdbId: string): string {
+  const kebab = String(title || 'title')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return [kebab || 'title', year && year > 1900 ? String(year) : '', imdbId.toLowerCase()]
+    .filter(Boolean)
+    .join('-');
+}
+
+function mapCinemetaMetaToItem(meta: any, defaultType: 'movie' | 'series'): CatalogItem | null {
+  if (!meta?.id || !/^tt\d{7,9}$/i.test(meta.id) || !meta.name) return null;
+  const imdbId = String(meta.id).toLowerCase();
+  const isSeries = meta.type === 'series' || defaultType === 'series';
+  const yearMatch = String(meta.releaseInfo || meta.year || '').match(/(19\d{2}|20\d{2})/);
+  const year = yearMatch ? parseInt(yearMatch[1], 10) : null;
+  const rawRating = parseFloat(meta.imdbRating);
+  const rating = !isNaN(rawRating) && rawRating > 0 && rawRating < 9.8 ? rawRating : null;
+  return {
+    title: meta.name,
+    slug: buildCinemetaGlobalSlug(meta.name, year, imdbId),
+    poster: meta.poster || `https://images.metahub.space/poster/medium/${imdbId}/img`,
+    backdrop: meta.background || `https://images.metahub.space/background/medium/${imdbId}/img`,
+    rating,
+    imdbRating: rating,
+    imdbId,
+    year,
+    isSeries,
+    isMovie: !isSeries,
+    type: isSeries ? 'series' : 'movie',
+    isComplete: isSeries ? !String(meta.releaseInfo || '').trim().endsWith('–') : true,
+    genres: Array.isArray(meta.genres) && meta.genres.length > 0 ? meta.genres : [isSeries ? 'Drama' : 'Movie'],
+    synopsis: meta.description || undefined,
+    source: 'cinemeta',
+  };
+}
+
+async function fetchCinemetaDetailFallback(
+  imdbId: string,
+  slugOverride?: string,
+  preferredType: 'movie' | 'series' = 'series'
+): Promise<SeriesDetail | null> {
+  const types: ('movie' | 'series')[] = preferredType === 'movie' ? ['movie', 'series'] : ['series', 'movie'];
+  let meta: any = null;
+  for (const t of types) {
+    try {
+      const r = await fetch(`${CINEMETA_ORIGIN}/meta/${t}/${imdbId}.json`);
+      if (!r.ok) continue;
+      const j = await r.json();
+      if (j?.meta?.name) {
+        meta = j.meta;
+        break;
+      }
+    } catch {
+      // Try alternate type
+    }
+  }
+  if (!meta) return null;
+
+  const isSeries = meta.type === 'series' || (Array.isArray(meta.videos) && meta.videos.length > 0);
+  const yearMatch = String(meta.releaseInfo || meta.year || '').match(/(19\d{2}|20\d{2})/);
+  const year = yearMatch ? parseInt(yearMatch[1], 10) : null;
+  const cleanSlug = (slugOverride || buildCinemetaGlobalSlug(meta.name, year, imdbId)).replace(/^\/+/, '');
+  const baseSlug = cleanSlug.replace(/-\d{4}$/, '');
+  const useImdbFormat = Boolean(extractImdbIdFromSlug(cleanSlug));
+  const rawRating = parseFloat(meta.imdbRating);
+  const rating = !isNaN(rawRating) && rawRating > 0 && rawRating < 9.8 ? rawRating : null;
+  const poster = meta.poster || `https://images.metahub.space/poster/medium/${imdbId}/img`;
+  const backdrop = meta.background || `https://images.metahub.space/background/medium/${imdbId}/img`;
+
+  if (!isSeries) {
+    return {
+      title: meta.name,
+      fullTitle: year ? `${meta.name} (${year})` : meta.name,
+      slug: cleanSlug,
+      isMovie: true,
+      poster,
+      backdrop,
+      rating,
+      imdbId,
+      imdbRating: rating,
+      year,
+      synopsis: meta.description || 'Sinopsis resmi belum tersedia untuk judul ini.',
+      metadata: {
+        director: Array.isArray(meta.director) ? meta.director[0] : undefined,
+        cast: Array.isArray(meta.cast) ? meta.cast.slice(0, 8) : undefined,
+        genres: Array.isArray(meta.genres) && meta.genres.length ? meta.genres : ['Movie'],
+        country: meta.country ? String(meta.country).split(',')[0].trim() : undefined,
+        totalSeasons: 1,
+        totalEpisodes: 1,
+        status: 'Full Movie',
+      },
+      seasons: [
+        {
+          season: 1,
+          totalEpisodes: 1,
+          episodes: [{ season: 1, episodeNumber: 1, title: `${meta.name} (Full Movie)`, slug: cleanSlug }],
+        },
+      ],
+    };
+  }
+
+  const seasonMap = new Map<number, Map<number, { season: number; episodeNumber: number; title: string; slug: string }>>();
+  for (const v of meta.videos || []) {
+    const s = Number(v.season);
+    const e = Number(v.episode ?? v.number);
+    if (!Number.isInteger(s) || s <= 0 || !Number.isInteger(e) || e <= 0) continue;
+    if (!seasonMap.has(s)) seasonMap.set(s, new Map());
+    const epMap = seasonMap.get(s)!;
+    if (epMap.has(e)) continue;
+    const epName = String(v.name || v.title || '').trim();
+    epMap.set(e, {
+      season: s,
+      episodeNumber: e,
+      title: epName && !/^episode\s*\d+$/i.test(epName) ? `Ep ${e}: ${epName}` : `${meta.name} S${s} Episode ${e}`,
+      slug: useImdbFormat
+        ? `${cleanSlug}-season-${s}-episode-${e}`
+        : `${baseSlug}-season-${s}-episode-${e}${year ? `-${year}` : ''}`,
+    });
+  }
+
+  const seasons = Array.from(seasonMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([seasonNum, epMap]) => {
+      const episodes = Array.from(epMap.values()).sort((a, b) => a.episodeNumber - b.episodeNumber);
+      return { season: seasonNum, totalEpisodes: episodes.length, episodes };
+    });
+
+  const totalEpisodes = seasons.reduce((acc, s) => acc + s.totalEpisodes, 0) || 1;
+  return {
+    title: meta.name,
+    fullTitle: year ? `${meta.name} (${year})` : meta.name,
+    slug: cleanSlug,
+    isMovie: false,
+    poster,
+    backdrop,
+    rating,
+    imdbId,
+    imdbRating: rating,
+    year,
+    synopsis: meta.description || 'Sinopsis resmi belum tersedia untuk judul ini.',
+    metadata: {
+      director: Array.isArray(meta.director) ? meta.director[0] : undefined,
+      cast: Array.isArray(meta.cast) ? meta.cast.slice(0, 8) : undefined,
+      genres: Array.isArray(meta.genres) && meta.genres.length ? meta.genres : ['Drama'],
+      country: meta.country ? String(meta.country).split(',')[0].trim() : undefined,
+      totalSeasons: seasons.length || 1,
+      totalEpisodes,
+      status: String(meta.releaseInfo || '').trim().endsWith('–') ? 'Ongoing' : 'Completed',
+    },
+    seasons,
+  };
+}
+
+/**
  * Resolves comprehensive static snapshot data (lazy-loaded on demand) when remote API
  * encounters Cloudflare 403 blocks, downtime, or network latency.
  */
@@ -388,12 +553,33 @@ async function resolveFallback<T>(
     await getFallbackStore();
   const page = params?.page ? parseInt(String(params.page), 10) : 1;
 
-  // 0. Combinable Browse (category + genre + country + year, including movies & series)
+  // 0. Combinable Browse (category + genre + country + year, including global-movies & global-series)
   if (endpoint.includes('/browse')) {
     const cat = String(params?.category || 'popular').toLowerCase();
     const genre = String(params?.genre || '').toLowerCase().trim();
     const country = String(params?.country || '').toLowerCase().trim();
     const yearNum = params?.year ? parseInt(String(params.year), 10) : null;
+
+    if (cat === 'global-movies' || cat === 'global-series') {
+      const cType: 'movie' | 'series' = cat === 'global-series' ? 'series' : 'movie';
+      const capGenre = genre ? (genre === 'sci-fi' ? 'Sci-Fi' : genre.replace(/^\w/, (c) => c.toUpperCase())) : '';
+      const genreSeg = capGenre ? `/genre=${encodeURIComponent(capGenre)}` : '';
+      try {
+        const r = await fetch(`${CINEMETA_ORIGIN}/catalog/${cType}/top${genreSeg}.json`);
+        if (r.ok) {
+          const j = await r.json();
+          let list = ((j?.metas || []) as any[])
+            .map((m) => mapCinemetaMetaToItem(m, cType))
+            .filter(Boolean) as CatalogItem[];
+          if (yearNum && !isNaN(yearNum)) {
+            list = list.filter((i) => Number(i.year) === yearNum);
+          }
+          return paginateCatalogList<T>(list, page);
+        }
+      } catch {
+        // Fall through to local catalog
+      }
+    }
 
     const isMov = (item: CatalogItem) =>
       item.isMovie === true ||
@@ -534,7 +720,7 @@ async function resolveFallback<T>(
     return FALLBACK_DATA.countries as unknown as T;
   }
 
-  // 12. Pencarian (Search)
+  // 12. Pencarian (Search — Hybrid Local + Live Cinemeta)
   if (endpoint.includes('/search')) {
     let kw = (params?.keyword as string) || '';
     if (!kw && endpoint.includes('keyword=')) {
@@ -551,6 +737,29 @@ async function resolveFallback<T>(
         )
       : allCatalogItems;
 
+    if (cleanKw.length >= 2) {
+      const enc = encodeURIComponent(cleanKw);
+      const [mRes, sRes] = await Promise.allSettled([
+        fetch(`${CINEMETA_ORIGIN}/catalog/movie/top/search=${enc}.json`).then((r) => (r.ok ? r.json() : null)),
+        fetch(`${CINEMETA_ORIGIN}/catalog/series/top/search=${enc}.json`).then((r) => (r.ok ? r.json() : null)),
+      ]);
+      const seenImdb = new Set(matched.map((i) => i.imdbId?.toLowerCase()).filter(Boolean));
+      const extras: CatalogItem[] = [];
+      const collect = (res: PromiseSettledResult<any>, t: 'movie' | 'series') => {
+        if (res.status !== 'fulfilled' || !Array.isArray(res.value?.metas)) return;
+        for (const meta of res.value.metas) {
+          const item = mapCinemetaMetaToItem(meta, t);
+          if (item && item.imdbId && !seenImdb.has(item.imdbId)) {
+            seenImdb.add(item.imdbId);
+            extras.push(item);
+          }
+        }
+      };
+      collect(mRes, 'movie');
+      collect(sRes, 'series');
+      return paginateCatalogList<T>([...matched, ...extras], page);
+    }
+
     return paginateCatalogList<T>(matched, page);
   }
 
@@ -558,6 +767,15 @@ async function resolveFallback<T>(
   if (endpoint.includes('/series/')) {
     const slug = fallbackKey || endpoint.split('/series/')[1]?.split('?')[0];
     if (slug) {
+      const cleanSlug = String(slug || '').replace(/^\/+/, '');
+      const slugImdbId = extractImdbIdFromSlug(cleanSlug);
+      if (slugImdbId) {
+        const globalDetail = await fetchCinemetaDetailFallback(slugImdbId, cleanSlug);
+        if (globalDetail) {
+          return { success: true, results: globalDetail } as unknown as T;
+        }
+      }
+
       // Direct cached series match
       if ((FALLBACK_DATA.series as Record<string, unknown>)[slug]) {
         return {
@@ -567,13 +785,27 @@ async function resolveFallback<T>(
       }
 
       // Find in catalog items or imdbMetadata to build dynamic, accurate SeriesDetail
-      const cleanSlug = String(slug || '').replace(/^\//, '');
       const meta =
         (imdbMetadata as Record<string, any>)[cleanSlug] ||
         (imdbMetadata as Record<string, any>)[slug] ||
         (imdbMetadata as Record<string, any>)[cleanSlug.toLowerCase()];
 
       const catalogItem = allCatalogItemsMap.get(slug) || allCatalogItemsMap.get(cleanSlug) || allCatalogItemsMap.get(`/${cleanSlug}`);
+      const knownImdbId = meta?.imdbId || catalogItem?.imdbId;
+      const isLikelySeries = Boolean(
+        catalogItem?.isSeries === true ||
+        (typeof catalogItem?.episode === 'number' && catalogItem.episode > 1) ||
+        (typeof catalogItem?.season === 'number' && catalogItem.season > 1) ||
+        catalogItem?.genres?.some((g) =>
+          ['drakor', 'drama korea', 'series', 'serial', 'tv series'].includes(g.toLowerCase())
+        )
+      );
+      if (knownImdbId && isLikelySeries) {
+        const cinemetaUpgraded = await fetchCinemetaDetailFallback(knownImdbId, cleanSlug, 'series');
+        if (cinemetaUpgraded && cinemetaUpgraded.seasons.length > 0) {
+          return { success: true, results: cinemetaUpgraded } as unknown as T;
+        }
+      }
       const title = meta?.title || (catalogItem ? catalogItem.title : toTitleCase(slug));
       const year = meta?.year || catalogItem?.year || 2026;
 
@@ -725,18 +957,34 @@ async function resolveFallback<T>(
       }
 
       // Parse episode number and series slug
-      const epMatch = epSlug.match(/-season-(\d+)-episode-(\d+)/i) || epSlug.match(/episode-(\d+)/i);
+      const cleanEpSlug = String(epSlug).replace(/^\/+/, '');
+      const epMatch = cleanEpSlug.match(/-season-(\d+)-episode-(\d+)/i) || cleanEpSlug.match(/-episode-(\d+)/i);
       const currentSeason = epMatch && epMatch[2] ? parseInt(epMatch[1], 10) : 1;
       const currentEp = epMatch && epMatch[2] ? parseInt(epMatch[2], 10) : (epMatch ? parseInt(epMatch[1], 10) : 1);
-      const seriesSlugClean = epSlug.replace(/-season-\d+-episode-\d+.*$/, '');
-      const catalogItem = allCatalogItemsMap.get(seriesSlugClean) || allCatalogItemsMap.get(epSlug.replace(/-season-\d+-episode-\d+.*$/, '')) || allCatalogItemsMap.get(epSlug);
-      const seriesTitle = catalogItem ? catalogItem.title : toTitleCase(seriesSlugClean);
+      const seriesSlugClean = cleanEpSlug.replace(/-season-\d+-episode-\d+.*$/i, '').replace(/-episode-\d+.*$/i, '');
+      const epImdbId = extractImdbIdFromSlug(cleanEpSlug);
+      const slugYearMatch = cleanEpSlug.match(/-(\d{4})$/) || seriesSlugClean.match(/-(\d{4})(?:-tt\d{7,9})?$/i);
+      const slugYear = slugYearMatch ? parseInt(slugYearMatch[1], 10) : null;
+      const catalogItem =
+        allCatalogItemsMap.get(seriesSlugClean) ||
+        (slugYear ? allCatalogItemsMap.get(`${seriesSlugClean}-${slugYear}`) : undefined) ||
+        allCatalogItemsMap.get(cleanEpSlug);
+      const seriesTitle = catalogItem
+        ? catalogItem.title
+        : toTitleCase(seriesSlugClean.replace(/-tt\d{7,9}$/i, ''));
 
       const baseSlug = seriesSlugClean.replace(/-\d{4}$/, '');
+      const effectiveYear = catalogItem?.year || slugYear || 2026;
+      const resolvedSeriesSlug = catalogItem?.slug
+        ? String(catalogItem.slug).replace(/^\/+/, '')
+        : slugYear && !epImdbId && !seriesSlugClean.endsWith(`-${slugYear}`)
+        ? `${seriesSlugClean}-${slugYear}`
+        : seriesSlugClean;
 
       const isMovie = Boolean(
         !epMatch &&
-        (catalogItem?.isSeries === false ||
+        (Boolean(epImdbId) ||
+         catalogItem?.isSeries === false ||
          (!catalogItem?.episode && !catalogItem?.season) ||
          catalogItem?.source === 'tv12.lk21official.cc' ||
          catalogItem?.url?.includes('lk21'))
@@ -744,48 +992,54 @@ async function resolveFallback<T>(
 
       const seriesInfo = {
         title: seriesTitle,
-        slug: seriesSlugClean,
-        poster: catalogItem?.poster || '',
-        rating: catalogItem?.rating || 8.4,
-        year: catalogItem?.year || 2026,
+        slug: resolvedSeriesSlug,
+        poster: catalogItem?.poster || (epImdbId ? `https://images.metahub.space/poster/medium/${epImdbId}/img` : ''),
+        rating: catalogItem?.rating || null,
+        imdbId: epImdbId || catalogItem?.imdbId,
+        year: effectiveYear,
         isMovie,
-        url: catalogItem?.url || `https://tv12.lk21official.cc/${seriesSlugClean}`,
+        url: catalogItem?.url || `https://tv12.lk21official.cc/${resolvedSeriesSlug}`,
       };
+
+      const makeNavSlug = (s: number, e: number) =>
+        epImdbId ? `${seriesSlugClean}-season-${s}-episode-${e}` : `${baseSlug}-season-${s}-episode-${e}-${effectiveYear}`;
 
       const nav = isMovie
         ? { previous: null, next: null }
         : {
-            previous: currentEp > 1 ? { slug: `${baseSlug}-season-1-episode-${currentEp - 1}-2026` } : null,
-            next: { slug: `${baseSlug}-season-1-episode-${currentEp + 1}-2026` },
+            previous: currentEp > 1 ? { slug: makeNavSlug(currentSeason, currentEp - 1) } : null,
+            next: { slug: makeNavSlug(currentSeason, currentEp + 1) },
           };
 
+      const preferGlobalServer = Boolean(epImdbId) || currentSeason > 1;
+      const epEnc = encodeURIComponent(cleanEpSlug);
+      const servers = preferGlobalServer
+        ? [
+            { server: 'Server 1: VidSrc HD (Sub Indo)', url: `/api/embed?episode=${epEnc}&server=backup`, isActive: true },
+            { server: 'Server 2: VidFast HD (Sub Indo)', url: `/api/embed?episode=${epEnc}&server=mirror`, isActive: false },
+            { server: 'Server 3: PlayCDN / Auto', url: `/api/embed?episode=${epEnc}&server=p2p`, isActive: false },
+          ]
+        : [
+            { server: 'Server 1: PlayCDN (HLS VIP)', url: `/api/embed?episode=${epEnc}&server=p2p`, isActive: true },
+            { server: 'Server 2: VidSrc HD (Sub Indo)', url: `/api/embed?episode=${epEnc}&server=backup`, isActive: false },
+            { server: 'Server 3: Abyss / VidFast (Sub Indo)', url: `/api/embed?episode=${epEnc}&server=mirror`, isActive: false },
+          ];
+
       const dynamicEpisode: EpisodeStream = {
-        title: isMovie ? `${seriesTitle} (Full Movie)` : `${seriesTitle} Episode ${currentEp}`,
-        fullTitle: isMovie ? `${seriesTitle} (${catalogItem?.year || 2026}) Full Movie` : `${seriesTitle} Season ${currentSeason} Episode ${currentEp}`,
-        slug: epSlug,
+        title: isMovie
+          ? `${seriesTitle} (Full Movie)`
+          : currentSeason > 1
+          ? `${seriesTitle} S${currentSeason} Episode ${currentEp}`
+          : `${seriesTitle} Episode ${currentEp}`,
+        fullTitle: isMovie ? `${seriesTitle} (${effectiveYear}) Full Movie` : `${seriesTitle} Season ${currentSeason} Episode ${currentEp}`,
+        slug: cleanEpSlug,
         episode: currentEp,
         season: currentSeason,
         isMovie,
         series: seriesInfo,
         streaming: {
-          defaultStreamUrl: `/api/embed?episode=${encodeURIComponent(epSlug)}&server=p2p`,
-          servers: [
-            {
-              server: 'Server 1: PlayCDN (HLS VIP)',
-              url: `/api/embed?episode=${encodeURIComponent(epSlug)}&server=p2p`,
-              isActive: true,
-            },
-            {
-              server: 'Server 2: VidSrc HD (Sub Indo)',
-              url: `/api/embed?episode=${encodeURIComponent(epSlug)}&server=backup`,
-              isActive: false,
-            },
-            {
-              server: 'Server 3: Abyss / VidFast (Sub Indo)',
-              url: `/api/embed?episode=${encodeURIComponent(epSlug)}&server=mirror`,
-              isActive: false,
-            },
-          ],
+          defaultStreamUrl: servers[0].url,
+          servers,
         },
         navigation: nav,
       };

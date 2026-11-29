@@ -47,7 +47,6 @@ function isAuthorizedProxyUrl(rawUrl, sig) {
 const episodeCache = new Map();
 const imdbCache = new Map();
 const subCache = new Map();
-const tmdbCache = new Map();
 let precomputedImdb = null;
 
 function getPrecomputedImdbMap() {
@@ -366,7 +365,7 @@ async function resolveAliveAbyssUrl(hash) {
 async function resolveImdbForSlug(slug) {
   if (!slug || typeof slug !== 'string') return null;
   const cleanSlug = decodeURIComponent(slug).replace(/^\//, '').trim();
-  if (!cleanSlug || isValidVideonodeHash(cleanSlug) || !cleanSlug.includes('-')) return null;
+  if (!cleanSlug || isValidVideonodeHash(cleanSlug)) return null;
 
   const cacheKey = cleanSlug.toLowerCase();
   if (imdbCache.has(cacheKey)) return imdbCache.get(cacheKey);
@@ -375,6 +374,21 @@ async function resolveImdbForSlug(slug) {
   const isSeriesSlug = Boolean(epMatch);
   const season = epMatch && epMatch[2] ? parseInt(epMatch[1], 10) : 1;
   const episode = epMatch && epMatch[2] ? parseInt(epMatch[2], 10) : (epMatch ? parseInt(epMatch[1], 10) : 1);
+
+  // 0. Instant 0ms extraction when slug already carries a verified IMDb ID (e.g. a-minecraft-movie-2025-tt3566834)
+  const directImdbMatch = cleanSlug.match(/(tt\d{7,9})/i);
+  if (directImdbMatch) {
+    const result = {
+      imdbId: directImdbMatch[1].toLowerCase(),
+      isSeries: isSeriesSlug,
+      season,
+      episode,
+    };
+    imdbCache.set(cacheKey, result);
+    return result;
+  }
+
+  if (!cleanSlug.includes('-')) return null;
 
   const yearMatch = cleanSlug.match(/-(\d{4})$/);
   const slugYear = yearMatch ? parseInt(yearMatch[1], 10) : null;
@@ -452,24 +466,6 @@ function getPublicOrigin(req) {
   return `${proto}://${host}`;
 }
 
-async function resolveTmdbId(imdbId, isSeries) {
-  const key = `${isSeries ? 'tv' : 'movie'}_${imdbId}`;
-  if (tmdbCache.has(key)) return tmdbCache.get(key);
-  try {
-    const type = isSeries ? 'series' : 'movie';
-    const r = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${imdbId}.json`, {
-      signal: AbortSignal.timeout(3000),
-    });
-    if (!r.ok) return null;
-    const j = await r.json();
-    const tmdbId = j?.meta?.moviedb_id ? String(j.meta.moviedb_id) : null;
-    tmdbCache.set(key, tmdbId);
-    return tmdbId;
-  } catch {
-    return null;
-  }
-}
-
 async function findIndonesianSubSource({ imdbId, isSeries, season, episode }) {
   const key = isSeries ? `${imdbId}:${season}:${episode}` : imdbId;
   if (subCache.has(key)) return subCache.get(key);
@@ -532,19 +528,19 @@ async function fetchCleanIndonesianVtt(imdbInfo) {
 
 async function buildSubIndoEmbedUrl(req, provider, imdbInfo) {
   const { imdbId, isSeries, season, episode } = imdbInfo;
+
+  // VidFast natively resolves IMDb tt... IDs for both movies and TV shows (avoids stale Cinemeta TMDB IDs)
+  if (provider === 'vidfast') {
+    return isSeries
+      ? `https://vidfast.vc/tv/${imdbId}/${season}/${episode}?sub=id`
+      : `https://vidfast.vc/movie/${imdbId}?sub=id`;
+  }
+
   const subSource = await findIndonesianSubSource(imdbInfo);
   const origin = getPublicOrigin(req);
   const subProxyUrl = subSource
     ? `${origin}/api/embed?action=sub&imdb=${encodeURIComponent(imdbId)}&type=${isSeries ? 'series' : 'movie'}${isSeries ? `&season=${season}&ep=${episode}` : ''}`
     : null;
-
-  if (provider === 'vidfast') {
-    const tmdbId = await resolveTmdbId(imdbId, isSeries);
-    if (!tmdbId) return null;
-    return isSeries
-      ? `https://vidfast.vc/tv/${tmdbId}/${season}/${episode}?sub=id`
-      : `https://vidfast.vc/movie/${tmdbId}?sub=id`;
-  }
 
   // Default: VidSrc HD with Indonesian subtitle default (ds_lang=id) + clean WebVTT injection
   const base = isSeries
@@ -567,30 +563,38 @@ async function resolveVideonodeHashesForEpisode(episodeSlug) {
     return episodeCache.get(cacheKey);
   }
 
-  const epMatch = cleanEp.match(/-season-(\d+)-episode-(\d+)/i) || cleanEp.match(/episode-(\d+)/i);
+  const epMatch = cleanEp.match(/-season-(\d+)-episode-(\d+)/i) || cleanEp.match(/-episode-(\d+)/i);
+  const currentSeason = epMatch && epMatch[2] ? parseInt(epMatch[1], 10) : 1;
   const currentEpNum = epMatch && epMatch[2] ? epMatch[2] : (epMatch ? epMatch[1] : '1');
   const cleanBase = cleanEp.replace(/-\d{4}$/, '');
-  const seriesBase = cleanBase.replace(/-season-\d+-episode-\d+.*$/, '');
-  const yearMatch = cleanEp.match(/\d{4}$/);
-  const year = yearMatch ? yearMatch[0] : '2026';
+  const seriesBase = cleanBase.replace(/-season-\d+-episode-\d+.*$/i, '').replace(/-episode-\d+.*$/i, '');
+  const yearMatch = cleanEp.match(/-(\d{4})$/);
+  const year = yearMatch ? yearMatch[1] : '2026';
 
   const candidates = [
     cleanEp,
     `/${cleanEp}`,
     cleanBase,
     `/${cleanBase}`,
-    `${cleanBase}-season-1-episode-${currentEpNum}-${year}`,
-    `/${cleanBase}-season-1-episode-${currentEpNum}-${year}`,
-    `${cleanBase}-season-1-episode-${currentEpNum}-2026`,
-    `${cleanBase}-season-1-episode-${currentEpNum}`,
-    `${seriesBase}-season-1-episode-${currentEpNum}-${year}`,
-    `${seriesBase}-season-1-episode-${currentEpNum}-2026`,
-    `${seriesBase}-season-1-episode-${currentEpNum}`,
-    `${cleanBase}-episode-${currentEpNum}`,
-    `${seriesBase}-${year}`,
-    `${seriesBase}-2026`,
-    seriesBase,
+    `${seriesBase}-season-${currentSeason}-episode-${currentEpNum}-${year}`,
+    `/${seriesBase}-season-${currentSeason}-episode-${currentEpNum}-${year}`,
+    `${seriesBase}-season-${currentSeason}-episode-${currentEpNum}`,
   ];
+
+  // Only allow Season 1 / bare series fallbacks when actually playing Season 1 (never map S2..S5 to S1 hashes)
+  if (currentSeason === 1) {
+    candidates.push(
+      `${cleanBase}-season-1-episode-${currentEpNum}-${year}`,
+      `/${cleanBase}-season-1-episode-${currentEpNum}-${year}`,
+      `${cleanBase}-season-1-episode-${currentEpNum}-2026`,
+      `${cleanBase}-season-1-episode-${currentEpNum}`,
+      `${seriesBase}-season-1-episode-${currentEpNum}-2026`,
+      `${cleanBase}-episode-${currentEpNum}`,
+      `${seriesBase}-${year}`,
+      `${seriesBase}-2026`,
+      seriesBase
+    );
+  }
 
   // 1. Fast in-memory lookup from verified harvested hashes
   for (const cand of candidates) {
@@ -609,6 +613,12 @@ async function resolveVideonodeHashesForEpisode(episodeSlug) {
         return result;
       }
     }
+  }
+
+  // Skip slow 2.5s LK21/NontonDrama scrape for global IMDb slugs or multi-season episodes not in harvested hashes
+  if (/(tt\d{7,9})/i.test(cleanEp) || currentSeason > 1) {
+    episodeCache.set(cacheKey, null);
+    return null;
   }
 
   // 2. Upstream live scrape fallback from LK21 and NontonDrama (parallel with 2.5s cap to stay under Vercel timeout)
