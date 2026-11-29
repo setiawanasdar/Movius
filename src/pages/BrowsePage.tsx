@@ -13,6 +13,8 @@ import { cn } from '../utils/cn';
 
 const CATEGORIES: { id: CatalogCategory; label: string }[] = [
   { id: 'popular', label: 'Top & Populer' },
+  { id: 'movies', label: 'Film Bioskop' },
+  { id: 'series', label: 'Serial TV' },
   { id: 'latest', label: 'Rilis Terbaru' },
   { id: 'drakor', label: 'Drama Korea' },
   { id: 'ongoing', label: 'Ongoing' },
@@ -48,26 +50,28 @@ export const BrowsePage: React.FC = () => {
     movieApi.getCountries().then(setCountries).catch(console.error);
   }, []);
 
-  // Fetch catalog according to query params
+  // Fetch catalog according to combined query params
   const fetchCatalog = useCallback(async () => {
     setLoading(true);
     setError(null);
 
     try {
-      let res;
-      if (genreParam) {
-        res = await movieApi.getByGenre(genreParam, pageParam);
-      } else if (countryParam) {
-        res = await movieApi.getByCountry(countryParam, pageParam);
-      } else if (yearParam) {
-        res = await movieApi.getByYear(yearParam, pageParam);
-      } else {
-        res = await movieApi.getByCategory(categoryParam, pageParam);
-      }
+      const hasCombinedFilters = Boolean(
+        genreParam || countryParam || yearParam || categoryParam === 'movies' || categoryParam === 'series'
+      );
+      const res = hasCombinedFilters
+        ? await movieApi.browse({
+            category: categoryParam,
+            genre: genreParam || undefined,
+            country: countryParam || undefined,
+            year: yearParam || undefined,
+            page: pageParam,
+          })
+        : await movieApi.getByCategory(categoryParam, pageParam);
 
       setItems(res.items || []);
       setTotalPages(res.totalPages || 1);
-      setTotalCount(res.count || (res.items?.length ?? 0));
+      setTotalCount(res.totalCount ?? res.count ?? (res.items?.length ?? 0));
     } catch (err: unknown) {
       setError((err as Error).message || 'Gagal mengambil daftar katalog.');
     } finally {
@@ -85,24 +89,6 @@ export const BrowsePage: React.FC = () => {
       next.set(key, value);
     } else {
       next.delete(key);
-    }
-    // If setting genre, clear category/country/year to keep filters focused
-    if (key === 'genre') {
-      next.delete('country');
-      next.delete('year');
-      next.delete('category');
-    } else if (key === 'country') {
-      next.delete('genre');
-      next.delete('year');
-      next.delete('category');
-    } else if (key === 'year') {
-      next.delete('genre');
-      next.delete('country');
-      next.delete('category');
-    } else if (key === 'category') {
-      next.delete('genre');
-      next.delete('country');
-      next.delete('year');
     }
     next.set('page', '1');
     setSearchParams(next);
@@ -124,40 +110,40 @@ export const BrowsePage: React.FC = () => {
     <div className="pt-24 pb-20 px-4 md:px-8 max-w-7xl mx-auto w-full flex flex-col gap-6">
       {/* Page Header */}
       <div className="flex flex-col gap-2">
-        <h1 className="text-2xl md:text-3xl font-black text-white tracking-tight flex items-center gap-2.5">
+        <h1 className="text-2xl md:text-3xl font-black text-white tracking-tight flex items-center gap-2.5 flex-wrap">
           <Layers className="w-7 h-7 text-rose-500" />
           <span>Jelajah Katalog Streaming</span>
-          <span className="text-xs sm:text-sm font-bold px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-400">
-            4.427 Judul Tersedia
-          </span>
+          {!loading && totalCount > 0 && (
+            <span className="text-xs sm:text-sm font-bold px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-400">
+              {totalCount.toLocaleString('id-ID')} Judul Cocok
+            </span>
+          )}
         </h1>
         <p className="text-sm text-slate-400">
           Koleksi terlengkap film bioskop dan serial drama mancanegara subtitle Indonesia dari LK21 dan NontonDrama.
         </p>
       </div>
 
-      {/* Category Pills (Primary) */}
-      {!hasActiveFilters && (
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
-          {CATEGORIES.map((cat) => {
-            const isActive = categoryParam === cat.id;
-            return (
-              <button
-                key={cat.id}
-                onClick={() => updateParam('category', cat.id)}
-                className={cn(
-                  'px-4 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer',
-                  isActive
-                    ? 'bg-rose-600 text-white shadow-lg shadow-rose-950/40'
-                    : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-white'
-                )}
-              >
-                {cat.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {/* Category Pills (Always visible so users can combine category + genre + country + year) */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
+        {CATEGORIES.map((cat) => {
+          const isActive = categoryParam === cat.id;
+          return (
+            <button
+              key={cat.id}
+              onClick={() => updateParam('category', cat.id)}
+              className={cn(
+                'px-4 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer',
+                isActive
+                  ? 'bg-rose-600 text-white shadow-lg shadow-rose-950/40'
+                  : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-white'
+              )}
+            >
+              {cat.label}
+            </button>
+          );
+        })}
+      </div>
 
       {/* Secondary Filter Dropdowns Bar */}
       <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center gap-3">

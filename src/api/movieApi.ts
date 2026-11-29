@@ -65,6 +65,30 @@ export const movieApi = {
     apiClient<CatalogResponse>('/api/west', { params: { page }, signal }),
 
   /**
+   * Combinable catalog browse (supports category + genre + country + year simultaneously)
+   */
+  browse: (
+    filters: {
+      category?: CatalogCategory;
+      genre?: string;
+      country?: string;
+      year?: string | number;
+      page?: number;
+    },
+    signal?: AbortSignal
+  ) =>
+    apiClient<CatalogResponse>('/api/browse', {
+      params: {
+        category: filters.category || 'popular',
+        genre: filters.genre || undefined,
+        country: filters.country || undefined,
+        year: filters.year || undefined,
+        page: filters.page || 1,
+      },
+      signal,
+    }),
+
+  /**
    * Generic category fetcher
    */
   getByCategory: (category: CatalogCategory, page: number = 1, signal?: AbortSignal) => {
@@ -73,6 +97,9 @@ export const movieApi = {
         return movieApi.getPopular(page, signal);
       case 'latest':
         return movieApi.getLatest(page, signal);
+      case 'movies':
+      case 'series':
+        return movieApi.browse({ category, page }, signal);
       case 'drakor':
         return movieApi.getDrakor(page, signal);
       case 'ongoing':

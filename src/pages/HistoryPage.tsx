@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useHistoryStore } from '../stores/useHistoryStore';
 import { EmptyState } from '../components/common/EmptyState';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
-import { formatDuration, formatRelativeTime, getPosterUrl } from '../utils/formatters';
+import { formatDuration, formatRelativeTime, getPosterUrl, cleanSlug } from '../utils/formatters';
 import { History, Play, Trash2, X, RotateCcw } from 'lucide-react';
 
 export const HistoryPage: React.FC = () => {
@@ -51,20 +51,24 @@ export const HistoryPage: React.FC = () => {
         />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-          {history.map((item) => (
+          {history.map((item) => {
+            const epSlug = cleanSlug(item.episodeSlug);
+            const serSlug = cleanSlug(item.seriesSlug);
+            const isMovieEntry = Boolean(
+              item.isMovie || (!epSlug.includes('-episode-') && epSlug === serSlug)
+            );
+            const hasExact = Boolean(item.hasExactTime && item.duration > 0);
+            const remaining = hasExact ? Math.max(0, item.duration - item.currentTime) : 0;
+            const resumeQuery = hasExact && item.currentTime > 15 ? `&resumeTime=${Math.floor(item.currentTime)}` : '';
+
+            return (
             <div
               key={item.id}
               className="flex flex-col rounded-2xl overflow-hidden bg-slate-900 border border-slate-800 hover:border-amber-500/50 transition-all duration-300 group shadow-lg"
             >
               {/* Video Thumbnail */}
               <div
-                onClick={() =>
-                  navigate(
-                    `/watch/${item.episodeSlug}?series=${item.seriesSlug}&resumeTime=${Math.floor(
-                      item.currentTime
-                    )}`
-                  )
-                }
+                onClick={() => navigate(`/watch/${epSlug}?series=${serSlug}${resumeQuery}`)}
                 className="relative aspect-video w-full bg-slate-800 cursor-pointer overflow-hidden"
               >
                 <img
@@ -93,13 +97,15 @@ export const HistoryPage: React.FC = () => {
                   <X className="w-4 h-4" />
                 </button>
 
-                {/* Progress bar */}
-                <div className="absolute bottom-0 inset-x-0 h-1.5 bg-slate-800">
-                  <div
-                    className="h-full bg-amber-500 rounded-r-full"
-                    style={{ width: `${Math.max(5, item.percentage || 0)}%` }}
-                  />
-                </div>
+                {/* Real progress bar only when exact timestamp was recorded */}
+                {hasExact && (
+                  <div className="absolute bottom-0 inset-x-0 h-1.5 bg-slate-800">
+                    <div
+                      className="h-full bg-amber-500 rounded-r-full"
+                      style={{ width: `${Math.max(3, Math.min(100, item.percentage || 0))}%` }}
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Info text */}
@@ -112,34 +118,33 @@ export const HistoryPage: React.FC = () => {
                     {item.seriesTitle}
                   </h4>
                   <p className="text-xs text-slate-400 mt-0.5 truncate">
-                    Season {item.season} • Episode {item.episodeNumber}
+                    {isMovieEntry ? 'Full Movie • Film Bioskop' : `Season ${item.season} • Episode ${item.episodeNumber}`}
                   </p>
                 </div>
 
                 <div className="flex items-center justify-between text-[11px] text-slate-400 pt-2 border-t border-slate-800">
                   <span className="flex items-center gap-1 text-amber-400 font-medium">
                     <RotateCcw className="w-3 h-3" />
-                    {formatDuration(item.currentTime)}
+                    {hasExact
+                      ? remaining > 0
+                        ? `${formatDuration(item.currentTime)} / ${formatDuration(item.duration)}`
+                        : 'Selesai'
+                      : 'Terakhir ditonton'}
                   </span>
                   <span>{formatRelativeTime(item.updatedAt)}</span>
                 </div>
 
                 <button
-                  onClick={() =>
-                    navigate(
-                      `/watch/${item.episodeSlug}?series=${item.seriesSlug}&resumeTime=${Math.floor(
-                        item.currentTime
-                      )}`
-                    )
-                  }
+                  onClick={() => navigate(`/watch/${epSlug}?series=${serSlug}${resumeQuery}`)}
                   className="w-full mt-1 py-2 rounded-xl bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>Lanjutkan Menonton</span>
+                  <span>{hasExact && item.currentTime > 15 ? 'Lanjutkan Menonton' : 'Putar Lagi'}</span>
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

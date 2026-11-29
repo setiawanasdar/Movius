@@ -27,6 +27,7 @@ export interface CatalogResponse {
   page: number;
   totalPages: number;
   count: number;
+  totalCount?: number;
   items: CatalogItem[];
   cached?: boolean;
 }
@@ -123,6 +124,8 @@ export interface WatchHistoryItem {
   poster: string;
   season: number;
   episodeNumber: number;
+  isMovie?: boolean;
+  hasExactTime?: boolean;
   currentTime: number; // in seconds
   duration: number; // in seconds
   percentage: number;
@@ -144,6 +147,8 @@ export interface WatchlistItem {
 export type CatalogCategory =
   | 'popular'
   | 'latest'
+  | 'movies'
+  | 'series'
   | 'drakor'
   | 'ongoing'
   | 'completed'

@@ -2,7 +2,7 @@ import React, { useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Play, X, ChevronLeft, ChevronRight, History } from 'lucide-react';
 import { useHistoryStore } from '../../stores/useHistoryStore';
-import { formatDuration, formatRelativeTime, getPosterUrl } from '../../utils/formatters';
+import { formatDuration, formatRelativeTime, getPosterUrl, cleanSlug } from '../../utils/formatters';
 
 export const ContinueWatchingRow: React.FC = () => {
   const { history, removeFromHistory } = useHistoryStore();
@@ -58,20 +58,24 @@ export const ContinueWatchingRow: React.FC = () => {
           ref={scrollRef}
           className="flex gap-4 overflow-x-auto no-scrollbar scroll-smooth px-4 md:px-8 py-2"
         >
-          {history.map((item) => (
+          {history.map((item) => {
+            const epSlug = cleanSlug(item.episodeSlug);
+            const serSlug = cleanSlug(item.seriesSlug);
+            const isMovieEntry = Boolean(
+              item.isMovie || (!epSlug.includes('-episode-') && epSlug === serSlug)
+            );
+            const hasExact = Boolean(item.hasExactTime && item.duration > 0);
+            const remaining = hasExact ? Math.max(0, item.duration - item.currentTime) : 0;
+            const resumeQuery = hasExact && item.currentTime > 15 ? `&resumeTime=${Math.floor(item.currentTime)}` : '';
+
+            return (
             <div
               key={item.id}
               className="relative w-[240px] sm:w-[280px] shrink-0 rounded-2xl overflow-hidden bg-slate-900 border border-slate-800/80 hover:border-amber-500/50 transition-all duration-300 group shadow-lg"
             >
               {/* Thumbnail Container */}
               <div
-                onClick={() =>
-                  navigate(
-                    `/watch/${item.episodeSlug}?series=${item.seriesSlug}&resumeTime=${Math.floor(
-                      item.currentTime
-                    )}`
-                  )
-                }
+                onClick={() => navigate(`/watch/${epSlug}?series=${serSlug}${resumeQuery}`)}
                 className="relative aspect-video w-full bg-slate-800 cursor-pointer overflow-hidden"
               >
                 <img
@@ -101,13 +105,15 @@ export const ContinueWatchingRow: React.FC = () => {
                   <X className="w-4 h-4" />
                 </button>
 
-                {/* Progress bar at bottom of thumbnail */}
-                <div className="absolute bottom-0 inset-x-0 h-1.5 bg-slate-800">
-                  <div
-                    className="h-full bg-rose-600 rounded-r-full transition-all duration-300"
-                    style={{ width: `${Math.max(5, item.percentage || 0)}%` }}
-                  />
-                </div>
+                {/* Real progress bar only when exact playback position is known */}
+                {hasExact && (
+                  <div className="absolute bottom-0 inset-x-0 h-1.5 bg-slate-800">
+                    <div
+                      className="h-full bg-rose-600 rounded-r-full transition-all duration-300"
+                      style={{ width: `${Math.max(3, Math.min(100, item.percentage || 0))}%` }}
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Info text */}
@@ -120,16 +126,23 @@ export const ContinueWatchingRow: React.FC = () => {
                 </h4>
                 <div className="flex items-center justify-between text-[11px] text-slate-400">
                   <span className="font-medium text-slate-300">
-                    S{item.season} : Ep {item.episodeNumber}
+                    {isMovieEntry ? 'Full Movie' : `S${item.season} : Ep ${item.episodeNumber}`}
                   </span>
-                  <span>{formatDuration(item.currentTime)} tersisa</span>
+                  <span>
+                    {hasExact
+                      ? remaining > 0
+                        ? `Sisa ${formatDuration(remaining)}`
+                        : 'Selesai'
+                      : 'Terakhir ditonton'}
+                  </span>
                 </div>
                 <div className="text-[10px] text-slate-500 pt-0.5">
                   {formatRelativeTime(item.updatedAt)}
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
 
         <button

@@ -58,28 +58,56 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => clearTimeout(timer);
   }, [activeServerUrl, streamData.slug]);
 
-  // Resume prompt state
+  // Resume prompt state (only when exact playback timestamp was recorded by PlayCDN player)
   const previousProgress = getProgressForSeries(seriesSlug);
-  const resumeSeconds = initialResumeSeconds || (previousProgress?.episodeSlug === streamData.slug ? previousProgress.currentTime : 0);
-  const [showResumeBanner, setShowResumeBanner] = useState(resumeSeconds > 60);
+  const matchingPrevious = previousProgress?.episodeSlug === streamData.slug ? previousProgress : undefined;
+  const hasExactResume = Boolean(
+    initialResumeSeconds > 15 || (matchingPrevious?.hasExactTime && (matchingPrevious.currentTime || 0) > 15)
+  );
+  const resumeSeconds =
+    initialResumeSeconds > 15
+      ? initialResumeSeconds
+      : matchingPrevious?.hasExactTime
+      ? matchingPrevious.currentTime
+      : 0;
+  const [showResumeBanner, setShowResumeBanner] = useState(hasExactResume);
+  const [seekParam, setSeekParam] = useState<number>(initialResumeSeconds > 15 ? initialResumeSeconds : 0);
 
-  // Simulated elapsed time for progress saving
-  const elapsedSecondsRef = useRef<number>(resumeSeconds);
   const playerContainerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const isMoviePlayback = Boolean(streamData.isMovie || streamData.series?.isMovie);
 
-  // Update server URL when streamData changes
+  // Update server URL & initial history record when streamData changes
   useEffect(() => {
     const newDefault = streamData.streaming?.defaultStreamUrl || (servers[0]?.url ?? '');
     setActiveServerUrl(newDefault);
+    setShowResumeBanner(hasExactResume);
+    setSeekParam(initialResumeSeconds > 15 ? initialResumeSeconds : 0);
+
+    // Record honest watch entry immediately (keeps exact time if already saved, never fabricates a fake timer)
+    saveProgress({
+      seriesSlug,
+      episodeSlug: streamData.slug,
+      seriesTitle: streamData.series?.title || streamData.title,
+      episodeTitle: streamData.title,
+      poster: streamData.series?.poster || '',
+      season: streamData.season || 1,
+      episodeNumber: streamData.episode || 1,
+      isMovie: isMoviePlayback,
+      hasExactTime: Boolean(matchingPrevious?.hasExactTime),
+      currentTime: matchingPrevious?.hasExactTime ? matchingPrevious.currentTime : 0,
+      duration: matchingPrevious?.hasExactTime ? matchingPrevious.duration : 0,
+    });
   }, [streamData.slug]);
 
-  // Periodic watch progress tracker
+  // Listen for authentic <video> timeupdate/duration postMessages from our PlayCDN custom player
   useEffect(() => {
-    const timer = setInterval(() => {
-      elapsedSecondsRef.current += 15;
-      const nextTime = elapsedSecondsRef.current;
-      const estimatedDuration = 2700;
+    const handleMessage = (event: MessageEvent) => {
+      const data = event.data;
+      if (!data || data.type !== 'movius_progress') return;
+      const cur = Number(data.currentTime);
+      const dur = Number(data.duration);
+      if (!isFinite(cur) || !isFinite(dur) || dur <= 0 || cur < 0) return;
 
       saveProgress({
         seriesSlug,
@@ -89,13 +117,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         poster: streamData.series?.poster || '',
         season: streamData.season || 1,
         episodeNumber: streamData.episode || 1,
-        currentTime: nextTime,
-        duration: estimatedDuration,
+        isMovie: isMoviePlayback,
+        hasExactTime: true,
+        currentTime: Math.floor(cur),
+        duration: Math.floor(dur),
       });
-    }, 15000);
+    };
 
-    return () => clearInterval(timer);
-  }, [seriesSlug, streamData, saveProgress]);
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [seriesSlug, streamData, isMoviePlayback, saveProgress]);
 
   const handleFullscreen = () => {
     if (!playerContainerRef.current) return;
@@ -120,14 +151,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Convert protected videonode.de or playcdn.de embed URLs to our Vercel serverless proxy
   const getPlayerEmbedSrc = (url: string) => {
     if (!url) return '';
+    const tParam = seekParam > 15 ? `&t=${Math.floor(seekParam)}` : '';
     if (url.startsWith('/api/embed')) {
-      return url;
+      return `${url}${tParam}`;
     }
     if (url.includes('videonode.de') || url.includes('playcdn.de')) {
       const epParam = streamData?.slug ? `&episode=${encodeURIComponent(streamData.slug)}` : '';
-      return `/api/embed?url=${encodeURIComponent(url)}${epParam}`;
+      return `/api/embed?url=${encodeURIComponent(url)}${epParam}${tParam}`;
     }
     return url;
+  };
+
+  const handleSeek = (seconds: number) => {
+    setShowResumeBanner(false);
+    setSeekParam(seconds);
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ type: 'movius_seek', time: seconds }, '*');
+    } catch {
+      // Ignore cross-origin iframe message error on third-party servers
+    }
   };
 
   return (
@@ -149,16 +191,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={() => setShowResumeBanner(false)}
+              onClick={() => handleSeek(resumeSeconds)}
               className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition-colors cursor-pointer"
             >
               Lanjutkan
             </button>
             <button
-              onClick={() => {
-                elapsedSecondsRef.current = 0;
-                setShowResumeBanner(false);
-              }}
+              onClick={() => handleSeek(0)}
               className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-300 text-xs transition-colors cursor-pointer"
             >
               Mulai Awal

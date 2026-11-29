@@ -12,7 +12,7 @@ import { ErrorState } from '../components/common/ErrorState';
 import { useWatchlistStore } from '../stores/useWatchlistStore';
 import { useHistoryStore } from '../stores/useHistoryStore';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
-import { getPosterUrl, formatDuration } from '../utils/formatters';
+import { getPosterUrl, DEFAULT_POSTER_FALLBACK, formatDuration, cleanSlug } from '../utils/formatters';
 import {
   Play,
   Bookmark,
@@ -33,6 +33,8 @@ export const DetailPage: React.FC = () => {
   const [series, setSeries] = useState<SeriesDetail | null>(null);
   const [related, setRelated] = useState<CatalogItem[]>([]);
   const [selectedSeason, setSelectedSeason] = useState(1);
+  const [backdropFailed, setBackdropFailed] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -90,13 +92,31 @@ export const DetailPage: React.FC = () => {
         })
         .catch(() => {});
 
-      // Load related items based on first genre or popular
-      movieApi
-        .getPopular(1)
-        .then((res) => {
-          setRelated((res.items || []).filter((item) => item.slug !== slug).slice(0, 10));
-        })
-        .catch(console.error);
+      // Load related items matching primary genre (fallback to popular if fewer than 4 matches)
+      const currentSlugClean = cleanSlug(slug);
+      const rawFirstGenre = (data.metadata?.genres?.[0] || '').split(',')[0].trim().toLowerCase();
+      const skipGeneric = !rawFirstGenre || ['movie', 'series', 'serial', 'film'].includes(rawFirstGenre);
+      const loadRelated = async () => {
+        if (!skipGeneric) {
+          try {
+            const genreRes = await movieApi.getByGenre(rawFirstGenre, 1);
+            const matched = (genreRes.items || [])
+              .filter((item) => cleanSlug(item.slug) !== currentSlugClean)
+              .slice(0, 10);
+            if (matched.length >= 4) {
+              setRelated(matched);
+              return;
+            }
+          } catch {
+            // Fall through to popular
+          }
+        }
+        const popRes = await movieApi.getPopular(1);
+        setRelated(
+          (popRes.items || []).filter((item) => cleanSlug(item.slug) !== currentSlugClean).slice(0, 10)
+        );
+      };
+      loadRelated().catch(console.error);
     } catch (err: unknown) {
       setError((err as Error).message || 'Gagal memuat detail serial.');
     } finally {
@@ -105,6 +125,8 @@ export const DetailPage: React.FC = () => {
   }, [slug]);
 
   useEffect(() => {
+    setBackdropFailed(false);
+    setPosterFailed(false);
     loadDetail();
   }, [loadDetail]);
 
@@ -185,9 +207,12 @@ export const DetailPage: React.FC = () => {
         {/* Backdrop Blurred Artwork */}
         <div className="absolute inset-0">
           <img
-            src={getPosterUrl(series.backdrop || series.poster)}
+            src={backdropFailed ? getPosterUrl(series.poster) : getPosterUrl(series.backdrop || series.poster)}
             alt={series.title}
-            className="w-full h-full object-cover object-center filter blur-2xl scale-125 opacity-30"
+            onError={() => {
+              if (!backdropFailed && series.backdrop) setBackdropFailed(true);
+            }}
+            className="w-full h-full object-cover object-center filter blur-2xl scale-125 opacity-35"
           />
         </div>
 
@@ -200,8 +225,9 @@ export const DetailPage: React.FC = () => {
           {/* Poster Box */}
           <div className="w-[180px] sm:w-[220px] md:w-[260px] shrink-0 rounded-2xl overflow-hidden shadow-2xl border border-white/10 aspect-[2/3] bg-slate-900 group">
             <img
-              src={getPosterUrl(series.poster)}
+              src={posterFailed ? DEFAULT_POSTER_FALLBACK : getPosterUrl(series.poster)}
               alt={series.title}
+              onError={() => setPosterFailed(true)}
               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
             />
           </div>
@@ -269,19 +295,24 @@ export const DetailPage: React.FC = () => {
             <div className="flex flex-wrap items-center gap-3 pt-2">
               {progress ? (
                 <Link
-                  to={`/watch/${progress.episodeSlug}?series=${series.slug}&resumeTime=${Math.floor(
-                    progress.currentTime
-                  )}`}
+                  to={`/watch/${cleanSlug(progress.episodeSlug)}?series=${cleanSlug(series.slug)}${
+                    progress.hasExactTime && progress.currentTime > 15
+                      ? `&resumeTime=${Math.floor(progress.currentTime)}`
+                      : ''
+                  }`}
                   className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm md:text-base shadow-xl shadow-amber-950/40 transition-all active:scale-95"
                 >
                   <RotateCcw className="w-5 h-5 text-slate-950" />
                   <span>
-                    {isMovie ? 'Lanjutkan Menonton' : `Lanjutkan Ep ${progress.episodeNumber}`} ({formatDuration(progress.currentTime)})
+                    {isMovie ? 'Lanjutkan Menonton' : `Lanjutkan Ep ${progress.episodeNumber}`}
+                    {progress.hasExactTime && progress.currentTime > 15
+                      ? ` (${formatDuration(progress.currentTime)})`
+                      : ''}
                   </span>
                 </Link>
               ) : (
                 <Link
-                  to={`/watch/${firstEpisodeSlug}?series=${series.slug}`}
+                  to={`/watch/${cleanSlug(firstEpisodeSlug)}?series=${cleanSlug(series.slug)}`}
                   className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm md:text-base shadow-xl shadow-rose-950/40 transition-all active:scale-95"
                 >
                   <Play className="w-5 h-5 fill-white" />

@@ -55,3 +55,41 @@ export function getPosterUrl(url?: string | null): string {
   }
   return cleanUrl;
 }
+
+export function cleanSlug(slug?: string | null): string {
+  return String(slug || '').replace(/^\/+/, '').trim();
+}
+
+export function isMovieItem(
+  item:
+    | {
+        isMovie?: boolean;
+        isSeries?: boolean;
+        type?: string;
+        source?: string;
+        url?: string;
+        slug?: string;
+        episode?: number | null;
+        season?: number | null;
+        genres?: string[];
+      }
+    | null
+    | undefined
+): boolean {
+  if (!item) return false;
+  if (item.isMovie === true) return true;
+  if (item.isSeries === true || item.type === 'series' || item.type === 'drakor') return false;
+  const slug = cleanSlug(item.slug);
+  if (slug.includes('-season-') || slug.includes('-episode-')) return false;
+  if (typeof item.episode === 'number' && item.episode > 1) return false;
+  if (typeof item.season === 'number' && item.season > 1) return false;
+  if (
+    item.genres?.some((g) =>
+      ['drakor', 'drama korea', 'series', 'serial', 'tv series'].includes(g.toLowerCase())
+    )
+  ) {
+    return false;
+  }
+  if (item.source === 'tv12.lk21official.cc' || item.url?.includes('lk21')) return true;
+  return item.isSeries === false;
+}

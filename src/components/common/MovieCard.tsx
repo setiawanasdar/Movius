@@ -4,7 +4,7 @@ import { Play, Bookmark, BookmarkCheck, CheckCircle2 } from 'lucide-react';
 import type { CatalogItem } from '../../types/movie';
 import { RatingBadge } from './RatingBadge';
 import { useWatchlistStore } from '../../stores/useWatchlistStore';
-import { getPosterUrl, DEFAULT_POSTER_FALLBACK, formatRating } from '../../utils/formatters';
+import { getPosterUrl, DEFAULT_POSTER_FALLBACK, formatRating, cleanSlug, isMovieItem } from '../../utils/formatters';
 import { cn } from '../../utils/cn';
 
 interface MovieCardProps {
@@ -22,20 +22,22 @@ export const MovieCard: React.FC<MovieCardProps> = ({
   const [imageLoaded, setImageLoaded] = useState(false);
   const { isInWatchlist, toggleWatchlist } = useWatchlistStore();
 
-  const isSaved = isInWatchlist(movie.slug);
+  const slug = cleanSlug(movie.slug);
+  const isMovie = isMovieItem(movie);
+  const isSaved = isInWatchlist(slug);
   const posterSrc = imageError ? DEFAULT_POSTER_FALLBACK : getPosterUrl(movie.poster);
 
   const handleWatchlistClick = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     toggleWatchlist({
-      slug: movie.slug,
+      slug,
       title: movie.title,
       poster: movie.poster,
       rating: movie.rating,
       year: movie.year,
       genres: movie.genres || [],
-      status: movie.isComplete ? 'Completed' : 'Ongoing',
+      status: isMovie ? 'Full Movie' : movie.isComplete ? 'Completed' : 'Ongoing',
       addedAt: Date.now(),
     });
   };
@@ -47,7 +49,7 @@ export const MovieCard: React.FC<MovieCardProps> = ({
         className
       )}
     >
-      <Link to={`/series/${movie.slug}`} className="flex flex-col h-full">
+      <Link to={`/series/${slug}`} className="flex flex-col h-full">
         {/* Poster Container */}
         <div className="relative aspect-[2/3] w-full overflow-hidden bg-slate-800/60">
           {/* Shimmer Placeholder before load */}
@@ -80,7 +82,11 @@ export const MovieCard: React.FC<MovieCardProps> = ({
               </span>
             )}
 
-            {movie.isComplete ? (
+            {isMovie ? (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-slate-950/85 text-slate-200 border border-white/15 backdrop-blur-md shadow-sm">
+                Film
+              </span>
+            ) : movie.isComplete ? (
               <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/90 text-white backdrop-blur-md shadow-sm">
                 <CheckCircle2 className="w-2.5 h-2.5" />
                 Tamat

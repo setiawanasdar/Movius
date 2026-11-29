@@ -1,5 +1,3 @@
-import { FALLBACK_DATA } from './fallbackData';
-import imdbMetadata from '../../api/imdbMetadata.json';
 import type { CatalogItem, SeriesDetail, EpisodeStream } from '../types/movie';
 
 // Configurable API base URL, defaults to: https://movieapi-sage.vercel.app
@@ -27,34 +25,59 @@ function toTitleCase(str: string): string {
     .join(' ');
 }
 
-// Build comprehensive unified catalog map for robust offline/fallback lookup
-const allCatalogItemsMap = new Map<string, CatalogItem>();
-const seenUniqueSlugs = new Set<string>();
-const allCatalogItems: CatalogItem[] = [];
+// Lazy-loaded fallback dataset + IMDb metadata (kept out of initial JS bundle!)
+interface FallbackStore {
+  data: any;
+  imdbMap: Record<string, any>;
+  allCatalogItemsMap: Map<string, CatalogItem>;
+  allCatalogItems: CatalogItem[];
+}
+let fallbackStore: FallbackStore | null = null;
+let fallbackStorePromise: Promise<FallbackStore> | null = null;
 
-[
-  ...(FALLBACK_DATA.popular?.items || []),
-  ...(FALLBACK_DATA.latest?.items || []),
-  ...(FALLBACK_DATA.drakor?.items || []),
-  ...(FALLBACK_DATA.ongoing?.items || []),
-  ...(FALLBACK_DATA.completed?.items || []),
-  ...(FALLBACK_DATA.asian?.items || []),
-  ...(FALLBACK_DATA.west?.items || []),
-].forEach((item) => {
-  if (item && item.slug) {
-    const raw = String(item.slug);
-    const clean = raw.replace(/^\//, '');
-    allCatalogItemsMap.set(raw, item as CatalogItem);
-    allCatalogItemsMap.set(clean, item as CatalogItem);
-    if (!seenUniqueSlugs.has(clean)) {
-      seenUniqueSlugs.add(clean);
-      allCatalogItems.push(item as CatalogItem);
-    }
+async function getFallbackStore(): Promise<FallbackStore> {
+  if (fallbackStore) return fallbackStore;
+  if (!fallbackStorePromise) {
+    fallbackStorePromise = Promise.all([
+      import('./fallbackData'),
+      import('../../api/imdbMetadata.json'),
+    ]).then(([fbMod, imdbMod]) => {
+      const data = fbMod.FALLBACK_DATA;
+      const imdbMap = (imdbMod.default || imdbMod) as Record<string, any>;
+      const allCatalogItemsMap = new Map<string, CatalogItem>();
+      const seenUniqueSlugs = new Set<string>();
+      const allCatalogItems: CatalogItem[] = [];
+
+      [
+        ...(data.popular?.items || []),
+        ...(data.latest?.items || []),
+        ...(data.drakor?.items || []),
+        ...(data.ongoing?.items || []),
+        ...(data.completed?.items || []),
+        ...(data.asian?.items || []),
+        ...(data.west?.items || []),
+      ].forEach((item: any) => {
+        if (item && item.slug) {
+          const raw = String(item.slug);
+          const clean = raw.replace(/^\//, '');
+          allCatalogItemsMap.set(raw, item as CatalogItem);
+          allCatalogItemsMap.set(clean, item as CatalogItem);
+          if (!seenUniqueSlugs.has(clean)) {
+            seenUniqueSlugs.add(clean);
+            allCatalogItems.push(item as CatalogItem);
+          }
+        }
+      });
+
+      fallbackStore = { data, imdbMap, allCatalogItemsMap, allCatalogItems };
+      return fallbackStore;
+    });
   }
-});
+  return fallbackStorePromise;
+}
 
 /**
- * Universal enricher that upgrades raw or scraped items with authentic IMDb data
+ * Universal enricher that upgrades raw or scraped items with authentic IMDb data (when loaded)
  * and eliminates LK21 placeholder ratings (10 or >= 9.8).
  */
 export function enrichCatalogItem(item: CatalogItem): CatalogItem {
@@ -64,11 +87,10 @@ export function enrichCatalogItem(item: CatalogItem): CatalogItem {
   const slugKey = cleanSlug.toLowerCase();
   const titleKey = (item.title || '').toLowerCase().replace(/[^a-z0-9]/g, '-');
 
-  const meta =
-    (imdbMetadata as Record<string, any>)[cleanSlug] ||
-    (imdbMetadata as Record<string, any>)[rawSlug] ||
-    (imdbMetadata as Record<string, any>)[slugKey] ||
-    (imdbMetadata as Record<string, any>)[titleKey];
+  const imdbMap = fallbackStore?.imdbMap;
+  const meta = imdbMap
+    ? imdbMap[cleanSlug] || imdbMap[rawSlug] || imdbMap[slugKey] || imdbMap[titleKey]
+    : null;
 
   const rawRating = Number(item.rating);
   const cleanItemRating = rawRating > 0 && rawRating < 9.8 ? rawRating : null;
@@ -79,6 +101,7 @@ export function enrichCatalogItem(item: CatalogItem): CatalogItem {
 
     return {
       ...item,
+      slug: cleanSlug || item.slug,
       title: meta.title || item.title,
       poster:
         meta.poster && meta.poster.includes('amazon.com')
@@ -97,8 +120,9 @@ export function enrichCatalogItem(item: CatalogItem): CatalogItem {
 
   return {
     ...item,
+    slug: cleanSlug || item.slug,
     rating: cleanItemRating,
-    imdbRating: null,
+    imdbRating: item.imdbId ? cleanItemRating : null,
   };
 }
 
@@ -111,10 +135,10 @@ export function enrichSeriesDetail(detail: SeriesDetail): SeriesDetail {
   const cleanSlug = rawSlug.replace(/^\//, '').trim();
   const titleKey = (detail.title || '').toLowerCase().replace(/[^a-z0-9]/g, '-');
 
-  const meta =
-    (imdbMetadata as Record<string, any>)[cleanSlug] ||
-    (imdbMetadata as Record<string, any>)[rawSlug] ||
-    (imdbMetadata as Record<string, any>)[titleKey];
+  const imdbMap = fallbackStore?.imdbMap;
+  const meta = imdbMap
+    ? imdbMap[cleanSlug] || imdbMap[rawSlug] || imdbMap[titleKey]
+    : null;
 
   const metaRating = Number(meta?.rating || meta?.imdbRating);
   const rawRating = Number(detail.rating);
@@ -307,8 +331,8 @@ export async function apiClient<T>(
 
       console.warn(`[API] Remote call for ${cleanEndpoint} failed or timed out. Falling back to local data.`);
 
-      // Attempt graceful fallback from local verified dataset
-      const fallback = resolveFallback<T>(cleanEndpoint, options?.params, options?.fallbackKey);
+      // Attempt graceful fallback from lazy-loaded local verified dataset
+      const fallback = await resolveFallback<T>(cleanEndpoint, options?.params, options?.fallbackKey);
       if (fallback) {
         return fallback;
       }
@@ -330,15 +354,16 @@ function paginateCatalogList<T>(items: CatalogItem[], page: string | number = 1,
   const parsedPage = Math.max(1, typeof page === 'number' ? page : parseInt(String(page), 10) || 1);
   const seen = new Set<string>();
   const uniqueItems = items.filter((item) => {
-    if (!item?.slug || seen.has(item.slug)) return false;
-    seen.add(item.slug);
+    const clean = String(item?.slug || '').replace(/^\//, '');
+    if (!clean || seen.has(clean)) return false;
+    seen.add(clean);
     return true;
   });
 
   const totalPages = Math.max(1, Math.ceil(uniqueItems.length / perPage));
   const currentPage = Math.min(parsedPage, totalPages);
   const startIndex = (currentPage - 1) * perPage;
-  const paged = uniqueItems.slice(startIndex, startIndex + perPage);
+  const paged = uniqueItems.slice(startIndex, startIndex + perPage).map(enrichCatalogItem);
 
   return {
     success: true,
@@ -351,15 +376,86 @@ function paginateCatalogList<T>(items: CatalogItem[], page: string | number = 1,
 }
 
 /**
- * Resolves comprehensive static snapshot data when remote API encounters
- * Cloudflare 403 blocks, downtime, or network latency.
+ * Resolves comprehensive static snapshot data (lazy-loaded on demand) when remote API
+ * encounters Cloudflare 403 blocks, downtime, or network latency.
  */
-function resolveFallback<T>(
+async function resolveFallback<T>(
   endpoint: string,
   params?: Record<string, string | number | undefined>,
   fallbackKey?: string
-): T | null {
+): Promise<T | null> {
+  const { data: FALLBACK_DATA, imdbMap: imdbMetadata, allCatalogItemsMap, allCatalogItems } =
+    await getFallbackStore();
   const page = params?.page ? parseInt(String(params.page), 10) : 1;
+
+  // 0. Combinable Browse (category + genre + country + year, including movies & series)
+  if (endpoint.includes('/browse')) {
+    const cat = String(params?.category || 'popular').toLowerCase();
+    const genre = String(params?.genre || '').toLowerCase().trim();
+    const country = String(params?.country || '').toLowerCase().trim();
+    const yearNum = params?.year ? parseInt(String(params.year), 10) : null;
+
+    const isMov = (item: CatalogItem) =>
+      item.isMovie === true ||
+      (item.isSeries !== true &&
+        !String(item.slug || '').includes('-season-') &&
+        !String(item.slug || '').includes('-episode-') &&
+        !(typeof item.episode === 'number' && item.episode > 1) &&
+        (item.source === 'tv12.lk21official.cc' || Boolean(item.url?.includes('lk21')) || item.isSeries === false));
+
+    let list: CatalogItem[];
+    switch (cat) {
+      case 'movies':
+        list = allCatalogItems.filter(isMov);
+        break;
+      case 'series':
+        list = allCatalogItems.filter((i) => !isMov(i));
+        break;
+      case 'latest':
+        list = (FALLBACK_DATA.latest.items as CatalogItem[]) || allCatalogItems;
+        break;
+      case 'drakor':
+        list = (FALLBACK_DATA.drakor.items as CatalogItem[]) || [];
+        break;
+      case 'ongoing':
+        list = (FALLBACK_DATA.ongoing.items as CatalogItem[]) || [];
+        break;
+      case 'completed':
+        list = (FALLBACK_DATA.completed.items as CatalogItem[]) || [];
+        break;
+      case 'asian':
+        list = (FALLBACK_DATA.asian.items as CatalogItem[]) || [];
+        break;
+      case 'west':
+        list = (FALLBACK_DATA.west.items as CatalogItem[]) || [];
+        break;
+      case 'popular':
+      default:
+        list = genre || country || yearNum ? allCatalogItems : ((FALLBACK_DATA.popular.items as CatalogItem[]) || allCatalogItems);
+        break;
+    }
+
+    if (genre) {
+      list = list.filter((i) => i.genres?.some((g) => g.toLowerCase().includes(genre)));
+    }
+    if (country) {
+      const drakorSet = new Set((FALLBACK_DATA.drakor.items as CatalogItem[]).map((i) => String(i.slug).replace(/^\//, '')));
+      const westSet = new Set((FALLBACK_DATA.west.items as CatalogItem[]).map((i) => String(i.slug).replace(/^\//, '')));
+      const asianSet = new Set((FALLBACK_DATA.asian.items as CatalogItem[]).map((i) => String(i.slug).replace(/^\//, '')));
+      list = list.filter((i) => {
+        const s = String(i.slug || '').replace(/^\//, '');
+        if (country.includes('korea')) return drakorSet.has(s);
+        if (['usa', 'uk', 'canada', 'france', 'germany', 'spain'].includes(country)) return westSet.has(s);
+        if (['japan', 'china', 'thailand', 'taiwan', 'india', 'hong-kong', 'malaysia', 'philippines'].includes(country)) return asianSet.has(s);
+        return true;
+      });
+    }
+    if (yearNum && !isNaN(yearNum)) {
+      list = list.filter((i) => Number(i.year) === yearNum);
+    }
+
+    return paginateCatalogList<T>(list, page);
+  }
 
   // 1. Rilis Terbaru
   if (endpoint.includes('/latest')) {
@@ -685,7 +781,7 @@ function resolveFallback<T>(
               isActive: false,
             },
             {
-              server: 'Server 3: Abyss / VidLink (Sub Indo)',
+              server: 'Server 3: Abyss / VidFast (Sub Indo)',
               url: `/api/embed?episode=${encodeURIComponent(epSlug)}&server=mirror`,
               isActive: false,
             },

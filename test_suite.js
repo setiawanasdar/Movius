@@ -190,13 +190,13 @@ async function runApiTests() {
   assert.ok(resBackup.body.includes('sub_url='), 'Server 2 injects clean Indonesian WebVTT track');
   assert.ok(!resBackup.body.includes('nontongo.win') && !resBackup.body.includes('mfw09.org'), 'Server 2 never serves no-sub NontonGo or blocked mfw09');
 
-  // 4d. Server 3 (mirror/hydrax) auto-recovers from DMCA on AbyssPlayer to VidLink HD with Indonesian subtitle
+  // 4d. Server 3 (mirror/hydrax) auto-recovers from DMCA on AbyssPlayer to VidFast HD with Indonesian subtitle
   const resMirrorFastX = createMockRes();
   await embedHandler({ method: 'GET', query: { episode: 'fast-x-2023', server: 'mirror' } }, resMirrorFastX);
   assert.strictEqual(resMirrorFastX.statusCode, 200);
-  assert.ok(resMirrorFastX.body.includes('vidlink.pro/movie/385687'), 'Server 3 falls back to VidLink HD when Abyss is DMCA');
-  assert.ok(resMirrorFastX.body.includes('sub_file='), 'Server 3 injects clean Indonesian WebVTT track');
+  assert.ok(resMirrorFastX.body.includes('vidfast.vc/movie/385687?sub=id'), 'Server 3 falls back to VidFast HD when Abyss is DMCA');
   assert.ok(!resMirrorFastX.body.includes('abyssplayer.com/ROwEutPaXk'), 'Server 3 does not render DMCA Abyss link');
+  assert.ok(!resMirrorFastX.body.includes('vidlink.pro'), 'Server 3 does not render broken VidLink frame');
 
   // 4d-sub. Indonesian WebVTT subtitle proxy returns clean VTT without gambling spam
   const resSub = createMockRes();
@@ -212,11 +212,19 @@ async function runApiTests() {
   assert.strictEqual(resMirrorDoc.statusCode, 200);
   assert.ok(resMirrorDoc.body.includes('abyssplayer.com/'), 'Server 3 serves live AbyssPlayer when healthy');
 
-  // 4f. M3U8 proxy & segment URL rewriter
+  // 4f. M3U8 proxy & HMAC-signed segment URL rewriter + SSRF/open-proxy protection
   const resM3u8 = createMockRes();
   await embedHandler({ method: 'GET', query: { action: 'm3u8', url: 'https://stream.playcdn.de/playlist/897ca92d9f320b964ab3c52faa85d442/1/0.m3u8?x=1' } }, resM3u8);
   assert.strictEqual(resM3u8.statusCode, 200);
-  assert.ok(resM3u8.body.includes('/api/embed?action=segment'), 'M3u8 playlist lines rewritten to proxy segments');
+  assert.ok(resM3u8.body.includes('/api/embed?action=segment') && resM3u8.body.includes('&sig='), 'M3u8 playlist lines rewritten with HMAC signatures');
+
+  const resSsrf = createMockRes();
+  await embedHandler({ method: 'GET', query: { action: 'segment', url: 'https://example.com/arbitrary-file' } }, resSsrf);
+  assert.strictEqual(resSsrf.statusCode, 403, 'Unsigned non-PlayCDN segment URL is rejected (403)');
+
+  const resLocalhost = createMockRes();
+  await embedHandler({ method: 'GET', query: { action: 'm3u8', url: 'http://127.0.0.1:8080/internal' } }, resLocalhost);
+  assert.strictEqual(resLocalhost.statusCode, 403, 'Private/loopback URL is rejected (403)');
 
   // 4g. Fallback on invalid stream URL
   const resFallback = createMockRes();

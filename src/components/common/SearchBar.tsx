@@ -6,7 +6,7 @@ import { movieApi } from '../../api/movieApi';
 import type { CatalogItem } from '../../types/movie';
 import { RatingBadge } from './RatingBadge';
 import { storageService } from '../../services/storageService';
-import { getPosterUrl } from '../../utils/formatters';
+import { getPosterUrl, cleanSlug, isMovieItem } from '../../utils/formatters';
 import { cn } from '../../utils/cn';
 
 interface SearchBarProps {
@@ -180,14 +180,18 @@ export const SearchBar: React.FC<SearchBarProps> = ({
                   <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1">
                     Hasil Rekomendasi
                   </div>
-                  {results.slice(0, 6).map((item) => (
-                    <div
-                      key={item.slug}
+                  {results.slice(0, 6).map((item) => {
+                    const itemSlug = cleanSlug(item.slug);
+                    const isMovie = isMovieItem(item);
+                    return (
+                    <button
+                      type="button"
+                      key={itemSlug}
                       onClick={() => {
                         setIsOpen(false);
-                        navigate(`/series/${item.slug}`);
+                        navigate(`/series/${itemSlug}`);
                       }}
-                      className="flex items-center gap-3 p-2 rounded-xl hover:bg-slate-800/80 cursor-pointer transition-colors group"
+                      className="w-full text-left flex items-center gap-3 p-2 rounded-xl hover:bg-slate-800/80 cursor-pointer transition-colors group"
                     >
                       <img
                         src={getPosterUrl(item.poster)}
@@ -199,17 +203,20 @@ export const SearchBar: React.FC<SearchBarProps> = ({
                           {item.title}
                         </span>
                         <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5">
-                          {item.rating && <RatingBadge rating={item.rating} size="sm" />}
-                          <span>{item.year || 'Series'}</span>
-                          {item.isComplete ? (
+                          {item.rating && <RatingBadge rating={item.rating} size="sm" hasImdb={Boolean(item.imdbId)} />}
+                          <span>{item.year || (isMovie ? 'Film' : 'Series')}</span>
+                          {isMovie ? (
+                            <span className="text-sky-400 font-medium">Film</span>
+                          ) : item.isComplete ? (
                             <span className="text-emerald-400 font-medium">Tamat</span>
                           ) : (
                             <span className="text-rose-400 font-medium">Ongoing</span>
                           )}
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    </button>
+                    );
+                  })}
 
                   <button
                     onClick={() => handleSubmit()}

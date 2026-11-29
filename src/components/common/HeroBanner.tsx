@@ -6,7 +6,7 @@ import { RatingBadge } from './RatingBadge';
 import { GenreChip } from './GenreChip';
 import { useWatchlistStore } from '../../stores/useWatchlistStore';
 import { HeroBannerSkeleton } from './LoadingSkeleton';
-import { getPosterUrl } from '../../utils/formatters';
+import { getPosterUrl, DEFAULT_POSTER_FALLBACK, cleanSlug, isMovieItem } from '../../utils/formatters';
 
 interface HeroBannerProps {
   items: CatalogItem[];
@@ -15,10 +15,17 @@ interface HeroBannerProps {
 
 export const HeroBanner: React.FC<HeroBannerProps> = ({ items, loading = false }) => {
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [backdropFailed, setBackdropFailed] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
   const { isInWatchlist, toggleWatchlist } = useWatchlistStore();
 
   const featuredItems = items.slice(0, 5);
   const current = featuredItems[currentIndex] || items[0];
+
+  useEffect(() => {
+    setBackdropFailed(false);
+    setPosterFailed(false);
+  }, [current?.slug]);
 
   useEffect(() => {
     if (featuredItems.length <= 1) return;
@@ -32,17 +39,23 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ items, loading = false }
     return <HeroBannerSkeleton />;
   }
 
-  const isSaved = isInWatchlist(current.slug);
+  const slug = cleanSlug(current.slug);
+  const isMovie = isMovieItem(current);
+  const isSaved = isInWatchlist(slug);
+  const backdropSrc = backdropFailed
+    ? getPosterUrl(current.poster)
+    : getPosterUrl(current.backdrop || current.poster);
+  const posterSrc = posterFailed ? DEFAULT_POSTER_FALLBACK : getPosterUrl(current.poster);
 
   const handleWatchlist = () => {
     toggleWatchlist({
-      slug: current.slug,
+      slug,
       title: current.title,
       poster: current.poster,
       rating: current.rating,
       year: current.year,
       genres: current.genres || [],
-      status: current.isComplete ? 'Completed' : 'Ongoing',
+      status: isMovie ? 'Full Movie' : current.isComplete ? 'Completed' : 'Ongoing',
       addedAt: Date.now(),
     });
   };
@@ -52,15 +65,21 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ items, loading = false }
       {/* Background Backdrop Image */}
       <div className="absolute inset-0">
         <img
-          src={getPosterUrl(current.backdrop || current.poster)}
+          src={backdropSrc}
           alt={current.title}
-          className="w-full h-full object-cover object-center filter blur-xl scale-110 opacity-30 transform duration-1000 ease-out"
+          onError={() => {
+            if (!backdropFailed && current.backdrop) {
+              setBackdropFailed(true);
+            }
+          }}
+          className="w-full h-full object-cover object-center filter blur-xl scale-110 opacity-35 transform duration-1000 ease-out"
         />
         {/* Right side crisp poster visual on larger screens */}
         <div className="hidden lg:block absolute right-16 top-1/2 -translate-y-1/2 z-10 w-[280px] aspect-[2/3] rounded-2xl overflow-hidden shadow-2xl shadow-black/80 border border-white/10 transform rotate-1 hover:rotate-0 transition-transform duration-500">
           <img
-            src={getPosterUrl(current.poster)}
+            src={posterSrc}
             alt={current.title}
+            onError={() => setPosterFailed(true)}
             className="w-full h-full object-cover"
           />
         </div>
@@ -77,7 +96,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ items, loading = false }
           {/* Metadata badges */}
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="px-2.5 py-0.5 rounded-full bg-rose-600/90 text-white font-bold tracking-wide uppercase text-[10px]">
-              {current.isComplete ? 'TAMAT' : 'ONGOING'}
+              {isMovie ? 'FILM BIOSKOP' : current.isComplete ? 'TAMAT' : 'ONGOING'}
             </span>
             {current.rating && <RatingBadge rating={current.rating} size="md" hasImdb={Boolean(current.imdbId)} />}
             {current.year && (
@@ -85,7 +104,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ items, loading = false }
                 {current.year}
               </span>
             )}
-            {current.episode && (
+            {!isMovie && current.episode && (
               <span className="text-rose-400 font-semibold">
                 Episode {current.episode}
               </span>
@@ -118,7 +137,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ items, loading = false }
           {/* Action Buttons */}
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <Link
-              to={`/series/${current.slug}`}
+              to={`/series/${slug}`}
               className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm md:text-base transition-all duration-200 shadow-xl shadow-rose-950/40 active:scale-95"
             >
               <Play className="w-5 h-5 fill-white" />
@@ -143,7 +162,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ items, loading = false }
             </button>
 
             <Link
-              to={`/series/${current.slug}`}
+              to={`/series/${slug}`}
               aria-label="Detail serial"
               className="p-3 rounded-xl bg-white/10 hover:bg-white/20 text-white backdrop-blur-md transition-all active:scale-95"
             >

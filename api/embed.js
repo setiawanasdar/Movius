@@ -1,6 +1,47 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { HARVESTED_HASHES } from './harvestedHashes.js';
+
+// HMAC signer for PlayCDN playlist/segment proxy (prevents open-proxy / SSRF abuse while supporting rotating CDN hosts)
+const PROXY_SECRET = process.env.EMBED_SIGN_SECRET || 'movius-playcdn-hmac-v1';
+
+function signProxyUrl(rawUrl) {
+  return crypto.createHmac('sha256', PROXY_SECRET).update(rawUrl).digest('base64url').slice(0, 24);
+}
+
+function isSafeHttpsUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    if (
+      !h ||
+      h === 'localhost' ||
+      h === '::1' ||
+      h.endsWith('.local') ||
+      /^127\./.test(h) ||
+      /^10\./.test(h) ||
+      /^192\.168\./.test(h) ||
+      /^169\.254\./.test(h) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isAuthorizedProxyUrl(rawUrl, sig) {
+  if (!isSafeHttpsUrl(rawUrl)) return false;
+  const host = new URL(rawUrl).hostname.toLowerCase();
+  if (host === 'playcdn.de' || host.endsWith('.playcdn.de')) return true;
+  if (!sig || typeof sig !== 'string') return false;
+  const expected = signProxyUrl(rawUrl);
+  return sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+}
 
 // In-memory runtime caches
 const episodeCache = new Map();
@@ -44,23 +85,31 @@ function extractHash(urlOrHash) {
 const KNOWN_EPISODE_HASHES = HARVESTED_HASHES;
 
 export default async function handler(req, res) {
-  // CORS and framing headers
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const { action, url: queryUrl, sig, episode, server = 'p2p', t } = req.query;
+  const startTime = Math.max(0, parseInt(String(t || '0'), 10) || 0);
+
+  // Framing & CORS headers (open CORS only for WebVTT subtitles fetched by third-party players)
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', '*');
-  res.setHeader('Content-Security-Policy', 'frame-ancestors *');
-  res.setHeader('X-Frame-Options', 'ALLOWALL');
+  if (action === 'sub') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  }
+  res.setHeader(
+    'Content-Security-Policy',
+    "frame-ancestors 'self' https://movius-nine.vercel.app http://localhost:* http://127.0.0.1:*"
+  );
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
   }
 
-  const { action, url: queryUrl, episode, server = 'p2p' } = req.query;
-
   // 1. ACTION: M3U8 Playlist Proxy & Segment Rewriter
   if (action === 'm3u8') {
     if (!queryUrl) return res.status(400).send('Missing url parameter');
     const targetM3u8 = decodeURIComponent(queryUrl);
+    if (!isAuthorizedProxyUrl(targetM3u8, sig)) {
+      return res.status(403).send('Forbidden upstream playlist');
+    }
 
     try {
       const upstreamRes = await fetch(targetM3u8, {
@@ -77,12 +126,13 @@ export default async function handler(req, res) {
       }
 
       const m3u8Text = await upstreamRes.text();
-      // Rewrite segment URLs to go through our proxy with action=segment or action=m3u8
+      // Rewrite segment URLs with HMAC signatures so only verified PlayCDN segments can be proxied
       const rewritten = m3u8Text.replace(/^(https?:\/\/[^\r\n]+)/gm, (match) => {
+        const lineSig = signProxyUrl(match);
         if (match.includes('.m3u8')) {
-          return `/api/embed?action=m3u8&url=${encodeURIComponent(match)}`;
+          return `/api/embed?action=m3u8&url=${encodeURIComponent(match)}&sig=${lineSig}`;
         }
-        return `/api/embed?action=segment&url=${encodeURIComponent(match)}`;
+        return `/api/embed?action=segment&url=${encodeURIComponent(match)}&sig=${lineSig}`;
       });
 
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
@@ -98,6 +148,9 @@ export default async function handler(req, res) {
   if (action === 'segment') {
     if (!queryUrl) return res.status(400).send('Missing url parameter');
     const targetSegment = decodeURIComponent(queryUrl);
+    if (!isAuthorizedProxyUrl(targetSegment, sig)) {
+      return res.status(403).send('Forbidden upstream segment');
+    }
 
     try {
       const segRes = await fetch(targetSegment, {
@@ -182,9 +235,10 @@ export default async function handler(req, res) {
   const sendPlaycdn = async () => {
     const stream = await resolvePlaycdnStream(await getP2pHash());
     if (!stream) return false;
-    const proxiedM3u8Url = `/api/embed?action=m3u8&url=${encodeURIComponent(stream.fileUrl)}`;
+    const m3u8Sig = signProxyUrl(stream.fileUrl);
+    const proxiedM3u8Url = `/api/embed?action=m3u8&url=${encodeURIComponent(stream.fileUrl)}&sig=${m3u8Sig}`;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.status(200).send(renderCustomPlayer(proxiedM3u8Url, stream.title, stream.poster, serverMode));
+    res.status(200).send(renderCustomPlayer(proxiedM3u8Url, stream.title, stream.poster, serverMode, startTime));
     return true;
   };
 
@@ -213,21 +267,21 @@ export default async function handler(req, res) {
     if (await sendAliveAbyss('Server 2: Abyss Mirror (Sub Indo)')) return;
     if (await sendPlaycdn()) return;
   } else if (serverMode === 'mirror' || serverMode === 'hydrax' || serverMode === 'multiembed') {
-    // Server 3: AbyssPlayer (only when alive / non-DMCA) -> fallback VidLink/VidFast Sub Indo -> VidSrc -> PlayCDN
+    // Server 3: AbyssPlayer (only when alive / non-DMCA) -> fallback VidFast Sub Indo -> VidSrc -> PlayCDN
     if (await sendAliveAbyss('Server 3: Hydrax (Abyss Mirror • Sub Indo)')) return;
-    if (await sendImdbProvider('vidlink', 'Server 3: VidLink HD (Sub Indo)')) return;
+    if (await sendImdbProvider('vidfast', 'Server 3: VidFast HD (Sub Indo)')) return;
     if (await sendImdbProvider('vidsrc', 'Server 3: VidSrc Mirror (Sub Indo)')) return;
     if (await sendPlaycdn()) return;
   } else if (serverMode === 'direct' || serverMode === 'vidsrc') {
-    if (await sendImdbProvider('vidlink', 'Server 3: VidLink HD (Sub Indo)')) return;
+    if (await sendImdbProvider('vidfast', 'Server 3: VidFast HD (Sub Indo)')) return;
     if (await sendImdbProvider('vidsrc', 'Server 3: VidSrc HD (Sub Indo)')) return;
     if (await sendPlaycdn()) return;
   } else {
-    // Server 1: PlayCDN HLS VIP (Sub Indo) -> fallback alive Abyss -> VidSrc Sub Indo -> VidLink Sub Indo
+    // Server 1: PlayCDN HLS VIP (Sub Indo) -> fallback alive Abyss -> VidSrc Sub Indo -> VidFast Sub Indo
     if (await sendPlaycdn()) return;
     if (await sendAliveAbyss('Server 1: Abyss Mirror (Sub Indo)')) return;
     if (await sendImdbProvider('vidsrc', 'Server 1: VidSrc HD (Sub Indo)')) return;
-    if (await sendImdbProvider('vidlink', 'Server 1: VidLink HD (Sub Indo)')) return;
+    if (await sendImdbProvider('vidfast', 'Server 1: VidFast HD (Sub Indo)')) return;
   }
 
   // Fallback player if resolution or stream was unavailable
@@ -483,15 +537,9 @@ async function buildSubIndoEmbedUrl(req, provider, imdbInfo) {
     ? `${origin}/api/embed?action=sub&imdb=${encodeURIComponent(imdbId)}&type=${isSeries ? 'series' : 'movie'}${isSeries ? `&season=${season}&ep=${episode}` : ''}`
     : null;
 
-  if (provider === 'vidlink') {
+  if (provider === 'vidfast') {
     const tmdbId = await resolveTmdbId(imdbId, isSeries);
     if (!tmdbId) return null;
-    const base = isSeries
-      ? `https://vidlink.pro/tv/${tmdbId}/${season}/${episode}`
-      : `https://vidlink.pro/movie/${tmdbId}`;
-    if (subProxyUrl) {
-      return `${base}?sub_file=${encodeURIComponent(subProxyUrl)}&sub_label=Bahasa%20Indonesia`;
-    }
     return isSeries
       ? `https://vidfast.vc/tv/${tmdbId}/${season}/${episode}?sub=id`
       : `https://vidfast.vc/movie/${tmdbId}?sub=id`;
@@ -622,9 +670,9 @@ function getServerBadgeText(mode) {
       return 'Server 2: VidSrc HD (Sub Indo)';
     case 'mirror':
     case 'hydrax':
-      return 'Server 3: Abyss / VidLink (Sub Indo)';
+      return 'Server 3: Abyss / VidFast (Sub Indo)';
     case 'direct':
-      return 'Server 3: VidLink HD (Sub Indo)';
+      return 'Server 3: VidFast HD (Sub Indo)';
     case 'p2p':
     default:
       return 'Server 1: PlayCDN (HLS VIP • Sub Indo)';
@@ -661,7 +709,7 @@ function renderIframePlayer(embedUrl, serverTitle) {
 </html>`;
 }
 
-function renderCustomPlayer(proxiedM3u8Url, title = 'Video Player', poster = '', serverMode = 'p2p') {
+function renderCustomPlayer(proxiedM3u8Url, title = 'Video Player', poster = '', serverMode = 'p2p', startTime = 0) {
   const badgeText = getServerBadgeText(serverMode);
 
   return `<!DOCTYPE html>
@@ -717,7 +765,41 @@ function renderCustomPlayer(proxiedM3u8Url, title = 'Video Player', poster = '',
     const playOverlay = document.getElementById('play-overlay');
     const hlsUrl = "${proxiedM3u8Url}";
     const serverMode = "${serverMode}";
+    const initialStartTime = ${Math.max(0, Number(startTime) || 0)};
     let isHidden = false;
+    let didInitialSeek = false;
+    let lastReportedAt = 0;
+
+    function reportProgress(force) {
+      const now = Date.now();
+      if (!force && now - lastReportedAt < 5000) return;
+      if (!video || !isFinite(video.duration) || video.duration <= 0) return;
+      lastReportedAt = now;
+      try {
+        window.parent.postMessage(
+          { type: 'movius_progress', currentTime: Math.floor(video.currentTime || 0), duration: Math.floor(video.duration) },
+          '*'
+        );
+      } catch {}
+    }
+
+    function applyInitialSeek() {
+      if (didInitialSeek || initialStartTime <= 5) return;
+      if (isFinite(video.duration) && initialStartTime < video.duration - 10) {
+        didInitialSeek = true;
+        try { video.currentTime = initialStartTime; } catch {}
+      }
+    }
+
+    window.addEventListener('message', function(e) {
+      if (e.data && e.data.type === 'movius_seek' && typeof e.data.time === 'number') {
+        didInitialSeek = true;
+        try {
+          video.currentTime = Math.max(0, e.data.time);
+          reportProgress(true);
+        } catch {}
+      }
+    });
 
     function hideLoading() {
       if (!isHidden && loading) {
@@ -790,7 +872,11 @@ function renderCustomPlayer(proxiedM3u8Url, title = 'Video Player', poster = '',
       hideLoading();
     }
 
-    video.addEventListener('playing', () => { hideLoading(); if (playOverlay) playOverlay.style.display = 'none'; });
+    video.addEventListener('playing', () => { hideLoading(); if (playOverlay) playOverlay.style.display = 'none'; applyInitialSeek(); reportProgress(true); });
+    video.addEventListener('loadedmetadata', () => { applyInitialSeek(); reportProgress(true); });
+    video.addEventListener('timeupdate', () => reportProgress(false));
+    video.addEventListener('pause', () => reportProgress(true));
+    video.addEventListener('seeked', () => reportProgress(true));
     video.addEventListener('canplay', hideLoading);
     video.addEventListener('loadeddata', hideLoading);
   </script>
